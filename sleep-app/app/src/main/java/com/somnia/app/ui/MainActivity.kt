@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
                     Triple("tonight", "Ce soir", androidx.compose.material.icons.Icons.Rounded.Bedtime),
                     Triple("history", "Mes nuits", androidx.compose.material.icons.Icons.Rounded.CalendarMonth),
                     Triple("stats", "Tendances", androidx.compose.material.icons.Icons.Rounded.Insights),
+                    Triple("favorites", "Favoris", androidx.compose.material.icons.Icons.Rounded.Favorite),
                     Triple("settings", "Réglages", androidx.compose.material.icons.Icons.Rounded.Settings),
                 )
                 val prefs = remember { getSharedPreferences("app", MODE_PRIVATE) }
@@ -119,7 +121,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         icon = { androidx.compose.material3.Icon(ico, null) },
-                                        label = { Text(label) },
+                                        label = { Text(label, maxLines = 1, softWrap = false) },
                                         colors = NavigationBarItemDefaults.colors(
                                             indicatorColor = com.somnia.app.ui.theme.Badge.copy(alpha = 0.16f),
                                             selectedIconColor = com.somnia.app.ui.theme.Badge,
@@ -142,6 +144,7 @@ class MainActivity : ComponentActivity() {
                             composable("tonight") { TonightScreen(vm) { nav.navigate("session/$it") } }
                             composable("history") { HistoryScreen(vm) { nav.navigate("session/$it") } }
                             composable("stats") { StatsScreen(vm) }
+                            composable("favorites") { com.somnia.app.ui.screens.FavoritesScreen(vm) { nav.navigate("session/$it") } }
                             composable("settings") { SettingsScreen(vm, onTutorial = { showTuto = true }, onAgent = { nav.navigate("agent") }) }
                             composable("agent") { com.somnia.app.ui.screens.AgentSettingsScreen(vm) { nav.popBackStack() } }
                             composable("session/{id}", listOf(navArgument("id") { type = NavType.LongType })) {

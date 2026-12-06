@@ -62,6 +62,8 @@ data class SoundEventEntity(
     val transcript: String? = null,
     /** Type corrigé à la main par l'utilisateur. */
     val userCorrected: Boolean = false,
+    /** Nom donné par l'utilisateur (null = nom du type de son). */
+    val name: String? = null,
     /** Type désactivé (interrupteur OFF) : compté dans les statistiques mais ni enregistré ni affiché. */
     val hidden: Boolean = false,
 )

@@ -289,6 +289,7 @@ internal fun HourRangeRow(label: String, start: Int, end: Int, onChange: (Int, I
 
 /** Liste des nouveautés de la dernière mise à jour (bouton « ? » en haut des réglages). */
 private val WHATS_NEW = listOf(
+    "Onglet Favoris (1.5)" to "Tous les sons gardés avec un cœur, quelle que soit la nuit, avec la date et l'heure. Le crayon permet de renommer un son (le nom sert aussi pour le partage).",
     "Transcription retirée (1.4)" to "L'écriture automatique des paroles en texte a été retirée (pas assez fiable). Les sons restent enregistrés et réécoutables, avec la version voix claire.",
     "Détection de la voix améliorée (1.3)" to "La calibration ne baisse plus la sensibilité, les mots courts sont de nouveau gardés, la catégorie télé ne s'applique qu'avec le mode télé, et le filtre « ma voix » seulement quand une télé est repérée. Vos réglages ont été remis à niveau automatiquement.",
     "Ronflement" to "Courbe sur la nuit (durée et intensité), heures où vous ronflez le plus, et lien avec la position si le téléphone est sur le matelas.",

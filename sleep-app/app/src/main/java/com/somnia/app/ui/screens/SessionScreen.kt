@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
@@ -362,8 +363,13 @@ fun SessionScreen(vm: SomniaViewModel, id: Long, back: () -> Unit) {
 }
 
 @Composable
-private fun EventCard(e: SoundEventEntity, vm: SomniaViewModel, isSelected: Boolean = false) {
+internal fun EventCard(
+    e: SoundEventEntity, vm: SomniaViewModel, isSelected: Boolean = false,
+    showDate: Boolean = false, onOpenNight: (() -> Unit)? = null,
+) {
     val t = SoundType.fromName(e.type)
+    var renaming by remember(e.id) { mutableStateOf(false) }
+    if (renaming) RenameDialog(e.name ?: t.label, onSave = { vm.renameEvent(e, it); renaming = false }, onClose = { renaming = false })
     GlassCard(
         if (isSelected) Modifier.border(2.dp, com.somnia.app.ui.theme.Badge, RoundedCornerShape(16.dp)) else Modifier,
     ) {
@@ -373,13 +379,16 @@ private fun EventCard(e: SoundEventEntity, vm: SomniaViewModel, isSelected: Bool
                 contentAlignment = Alignment.Center,
             ) { Icon(t.icon(), null, tint = t.color(), modifier = Modifier.size(22.dp)) }
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                Text(t.label, color = t.color(), style = MaterialTheme.typography.titleMedium)
+                Text(e.name ?: t.label, color = t.color(), style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                if (e.name != null) Text(t.label, style = MaterialTheme.typography.labelSmall, color = TextSoft)
+                if (showDate) Text(Fmt.day(e.timestamp), style = MaterialTheme.typography.bodySmall)
                 Text(
                     "${Fmt.time(e.timestamp)} · ${Fmt.seconds(e.durationMs)}" +
                         if (t != SoundType.NOISE) " · sûr à ${(e.confidence * 100).toInt()} %" else "",
                     style = MaterialTheme.typography.bodySmall, color = TextSoft,
                 )
             }
+            IconButton(onClick = { renaming = true }) { Icon(Icons.Filled.Edit, "Renommer", tint = TextSoft) }
             IconButton(onClick = { vm.toggleFavorite(e) }) {
                 Icon(
                     if (e.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Garder",
@@ -436,6 +445,7 @@ private fun EventCard(e: SoundEventEntity, vm: SomniaViewModel, isSelected: Bool
             vm.correctEvent(e, right)?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show() }
         }, onClose = { correcting = false })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            if (onOpenNight != null) TextButton(onClick = onOpenNight) { Text("Voir la nuit") }
             if (e.userCorrected) Text("corrigé ", style = MaterialTheme.typography.labelSmall, color = TextSoft)
             TextButton(onClick = { correcting = true }) { Text("Corriger") }
             if (path != null) TextButton(onClick = { vm.shareAudio(ctx, e, path, useEnhanced && e.enhancedPath != null) }) {
@@ -445,6 +455,29 @@ private fun EventCard(e: SoundEventEntity, vm: SomniaViewModel, isSelected: Bool
             IconButton(onClick = { vm.deleteEvent(e) }) { Icon(Icons.Filled.Delete, "Supprimer", tint = TextSoft) }
         }
     }
+}
+
+/** Renommer un son (le nom sert aussi pour le fichier partagé). */
+@Composable
+private fun RenameDialog(current: String, onSave: (String) -> Unit, onClose: () -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Renommer le son") },
+        text = {
+            OutlinedTextField(
+                text, { text = it.take(60) }, singleLine = true, shape = RoundedCornerShape(14.dp),
+                label = { Text("Nom") }, modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("Enregistrer") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onSave("") }) { Text("Nom d'origine") }
+                TextButton(onClick = onClose) { Text("Annuler") }
+            }
+        },
+    )
 }
 
 /** « Ce n'était pas ça » : choisir le bon type de son. */

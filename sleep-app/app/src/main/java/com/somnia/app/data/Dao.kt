@@ -27,6 +27,10 @@ interface SleepDao {
 
     @Query("SELECT * FROM events WHERE id = :id") suspend fun event(id: Long): SoundEventEntity?
 
+    /** Tous les sons en favori, toutes nuits confondues, du plus récent au plus ancien. */
+    @Query("SELECT * FROM events WHERE favorite = 1 AND hidden = 0 ORDER BY timestamp DESC")
+    fun favorites(): Flow<List<SoundEventEntity>>
+
     @Insert suspend fun insertEvent(e: SoundEventEntity): Long
     @Update suspend fun updateEvent(e: SoundEventEntity)
     @Delete suspend fun deleteEvent(e: SoundEventEntity)

@@ -53,6 +53,11 @@ class SomniaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleNightFavorite(s: SleepSession) = viewModelScope.launch { dao.updateSession(s.copy(favorite = !s.favorite)) }
 
+    /** Renomme un son (nom vide = nom d'origine). */
+    fun renameEvent(e: SoundEventEntity, name: String) = viewModelScope.launch {
+        dao.updateEvent(e.copy(name = name.trim().take(60).ifEmpty { null }))
+    }
+
     fun toggleFavorite(e: SoundEventEntity) = viewModelScope.launch { dao.updateEvent(e.copy(favorite = !e.favorite)) }
 
     fun deleteEvent(e: SoundEventEntity) = viewModelScope.launch {
@@ -74,13 +79,14 @@ class SomniaViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun shareAudio(context: Context, e: SoundEventEntity, path: String, enhanced: Boolean) {
         val type = com.somnia.app.audio.SoundType.fromName(e.type)
-        val name = "Police-du-Dodo_${type.label.substringBefore(' ').replace("/", "")}_${Fmt.time(e.timestamp).replace(":", "h")}" +
+        val base = e.name?.let { safeName(it) } ?: type.label.substringBefore(' ').replace("/", "")
+        val name = "Police-du-Dodo_${base}_${Fmt.time(e.timestamp).replace(":", "h")}" +
             (if (enhanced) "_voix-claire" else "") + ".wav"
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val copy = File(dir, name).also { File(path).copyTo(it, overwrite = true) }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
         val text = buildString {
-            append("${type.label} à ${Fmt.time(e.timestamp)} (${Fmt.seconds(e.durationMs)}) – Police du Dodo")
+            append("${e.name ?: type.label} – ${Fmt.day(e.timestamp)} à ${Fmt.time(e.timestamp)} (${Fmt.seconds(e.durationMs)}) – Police du Dodo")
         }
         val send = Intent(Intent.ACTION_SEND).setType("audio/wav")
             .putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, "Enregistrement de la nuit")
@@ -97,10 +103,10 @@ class SomniaViewModel(app: Application) : AndroidViewModel(app) {
         events.sortedBy { it.timestamp }.forEachIndexed { i, e ->
             val path = e.enhancedPath ?: e.audioPath ?: return@forEachIndexed
             val type = com.somnia.app.audio.SoundType.fromName(e.type)
-            val copy = File(dir, "%02d_%s_%s.wav".format(i + 1, type.label.substringBefore(' ').replace("/", ""), Fmt.time(e.timestamp).replace(":", "h")))
+            val copy = File(dir, "%02d_%s_%s.wav".format(i + 1, e.name?.let { safeName(it) } ?: type.label.substringBefore(' ').replace("/", ""), Fmt.time(e.timestamp).replace(":", "h")))
             File(path).copyTo(copy, overwrite = true)
             uris += FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
-            text.append("\n${i + 1}. ${type.label} à ${Fmt.time(e.timestamp)} (${Fmt.seconds(e.durationMs)})")
+            text.append("\n${i + 1}. ${e.name ?: type.label} – ${Fmt.shortDay(e.timestamp)} à ${Fmt.time(e.timestamp)} (${Fmt.seconds(e.durationMs)})")
         }
         if (uris.isEmpty()) return
         val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("audio/wav")
@@ -157,4 +163,7 @@ class SomniaViewModel(app: Application) : AndroidViewModel(app) {
             ),
         )
     }
+
+    /** Nom de fichier sans caractères gênants. */
+    private fun safeName(n: String) = n.trim().replace(Regex("[^\\p{L}\\p{N} _-]"), "").replace(' ', '-').take(40).ifEmpty { "son" }
 }
