@@ -22,6 +22,21 @@ L'ÉCRAN
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
 
+VOS PROPRES SONS (fichiers .wav)
+  Sur la carte SD ou la clé USB, à la racine (à côté du dossier "VST2 Plugins") :
+    K-GLITCH/Breaks/    vos breaks (16 au plus)
+    K-GLITCH/Samples/   vos sons pour la snare, le hat et le clap (16 au plus, 4 s au plus chacun)
+  (Ou dans le dossier du plugin : Content/User Breaks et Content/User Samples. Mais ce dossier est remplacé
+  à chaque mise à jour du plugin ; K-GLITCH/ à la racine, lui, est gardé.)
+  Les fichiers sont lus au chargement du plugin : après en avoir ajouté, recharger le plugin.
+  F1 MAIN, rappuyer deux fois : la page USER.
+    USER BREAK : votre break à la place de celui de la banque (OFF : retour à la banque).
+      Un break doit être une boucle propre de 1, 2 ou 4 mesures. Il est découpé sur la grille (16 slices par mesure).
+      Mettez le tempo dans le nom, par exemple "AMEN 172.wav" ; sans nombre, le tempo est déduit de la durée.
+      Mono ou stéréo, 16/24/32 bits, 44,1 ou 48 kHz (88,2 et 96 kHz acceptés), 30 s au plus.
+    SNARE SMP, HAT SMP, CLAP SMP : votre son joue à la place de la drum synthétisée
+      (S.TUNE : hauteur en demi-tons, 0 = tel qu'enregistré ; S.FADE : WHOLE = le son entier).
+
 À SAVOIR
   - Une seule instance de K-GLITCH à la fois (la seconde affiche 2ND INSTANCE et reste muette).
   - Le moteur tourne à 44,1 kHz, comme la MPC.
@@ -37,7 +52,8 @@ INSTALL
 3. New Plugin track > OMNIPOTARD > K-GLITCH. Press play: the break follows the MPC's tempo and bars.
 
 PADS: bank A the 16 GLITCH effects (held); B slices 1-16; C 1-11 performance pads, 12-15 kick snare hat clap,
-16 KILL; D slices 17-32. Screen: F1-F8 the pages, the same F key again the next sub-page; the Q-Links follow the
+16 KILL; D slices 17-32. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at the drive's root (16 each,
+read when the plugin loads; the break's tempo in its name, "AMEN 172.wav"), picked on MAIN > USER. Screen: F1-F8 the pages, the same F key again the next sub-page; the Q-Links follow the
 page shown. One K-GLITCH at a time.
 
 Licence MPL-2.0 (K-GLITCH), MIT (the MPC Plugin SDK framework). https://github.com/Guizmoh/K-Glitch

@@ -16,8 +16,19 @@
 //   bank C  69..79   the performance pads: ROLL 1/8 ROLL 1/16 ROLL 1/32 REVERSE FREEZE HALF VINYL GATE RANDOM FILTER DUB
 //           80..83   KICK SNARE HAT CLAP     84  KILL BREAK (the break out while held)
 //   bank D  85..100  slices 17..32
+//
+// Your own sounds (read when the plugin loads; MAIN › USER picks them):
+//   <drive>/K-GLITCH/Breaks/*.wav   (or Content/User Breaks/)   breaks: cut on an even grid, 16 slices a bar; the tempo
+//                                    from a number in the name ("MY LOOP 172.wav"), else from the length (1, 2 or 4 bars)
+//   <drive>/K-GLITCH/Samples/*.wav  (or Content/User Samples/)  one-shots for the snare, the hat or the clap
 
 #include "mpc_plugin.h"
+#include "dsp/wav.h"
+
+#include <dirent.h>
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 
 #define _Static_assert static_assert   // (brk_bank.h is C11)
 extern "C" {
@@ -80,6 +91,137 @@ struct Break
     brk_break_t b{};
 };
 
+// A one-shot of the player's for a drum: IMA ADPCM, as the engine plays the FM-1's imported samples (perc_set_sample).
+struct UserSample
+{
+    std::vector<uint8_t> adpcm;
+    uint32_t len = 0, rate = 0;
+    std::string name;
+};
+
+constexpr int kUserSlots = 16;           // the player's breaks and samples: at most 16 of each (the choices' count is fixed)
+constexpr double kUserBreakMaxSec = 30.0, kUserSampleMaxSec = 4.0;
+
+// The .wav files of a folder, sorted by name.
+std::vector<std::string> listWavs(const std::string& dir)
+{
+    std::vector<std::string> v;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return v;
+    while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        if (n.size() < 5 || n[0] == '.') continue;
+        std::string x = n.substr(n.size() - 4);
+        for (char& c : x) c = (char)std::tolower((unsigned char)c);
+        if (x == ".wav") v.push_back(dir + "/" + n);
+    }
+    closedir(d);
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+// The folders the player's sounds are read from: K-GLITCH/<what> at the root of the drive the plugin is on (next to
+// "VST2 Plugins", kept when the plugin is updated), then the plugin's own Content/User <what>.
+std::vector<std::string> userWavs(const char* what)
+{
+    std::vector<std::string> all;
+    const std::string& pf = mpc::pluginFolder();
+    size_t a = pf.find_last_of('/');
+    size_t b = a == std::string::npos || a == 0 ? std::string::npos : pf.find_last_of('/', a - 1);
+    if (b != std::string::npos) {
+        std::vector<std::string> v = listWavs(pf.substr(0, b) + "/K-GLITCH/" + what);
+        all.insert(all.end(), v.begin(), v.end());
+    }
+    std::vector<std::string> v = listWavs(mpc::contentPath(std::string("User ") + what));
+    all.insert(all.end(), v.begin(), v.end());
+    if (all.size() > (size_t)kUserSlots) all.resize(kUserSlots);
+    return all;
+}
+
+// "my_loop-172 bpm.wav" -> "MY LOOP 172 BPM" (12 characters at most, as the bank's names)
+std::string shortName(const std::string& path)
+{
+    std::string n = path.substr(path.find_last_of('/') + 1);
+    n = n.substr(0, n.size() - 4);
+    std::string o;
+    for (char c : n) {
+        char u = (char)std::toupper((unsigned char)c);
+        if (u == '_' || u == '-' || u == '.') u = ' ';
+        if ((unsigned char)u < 32 || (unsigned char)u > 126) continue;
+        if (u == ' ' && (o.empty() || o.back() == ' ')) continue;
+        o += u;
+    }
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    if (o.size() > 12) o.resize(12);
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    return o.empty() ? std::string("USER") : o;
+}
+
+// The tempo a name gives: its last number between 60 and 300 ("AMEN 172", "loop_86.5bpm"); 0 none.
+double bpmFromName(const std::string& path)
+{
+    std::string n = path.substr(path.find_last_of('/') + 1);
+    double found = 0.0;
+    for (size_t i = 0; i < n.size();) {
+        if (!std::isdigit((unsigned char)n[i])) { ++i; continue; }
+        size_t j = i;
+        while (j < n.size() && (std::isdigit((unsigned char)n[j]) || n[j] == '.')) ++j;
+        double v = std::atof(n.substr(i, j - i).c_str());
+        if (v >= 60.0 && v <= 300.0) found = v;
+        i = j;
+    }
+    return found;
+}
+
+// A WAV as mono floats at 48 kHz or below (a 88.2 / 96 kHz file halved), at most maxSec long.
+bool readMono(const std::string& path, double maxSec, std::vector<float>& x, uint32_t& rate)
+{
+    dsp::WavData w;
+    if (!dsp::loadWav(path, w) || w.numFrames() < 64 || w.sampleRate < 8000.0) return false;
+    size_t n = w.numFrames();
+    int nc = w.numChannels();
+    int dec = w.sampleRate > 48000.0 ? (int)std::lround(w.sampleRate / 44100.0) : 1;
+    if (dec < 1) dec = 1;
+    double r = w.sampleRate / dec;
+    size_t m = n / (size_t)dec;
+    if (m > (size_t)(maxSec * r)) m = (size_t)(maxSec * r);
+    x.assign(m, 0.0f);
+    for (size_t i = 0; i < m; ++i) {
+        float acc = 0.0f;
+        for (int k = 0; k < dec; ++k)
+            for (int c = 0; c < nc; ++c) acc += w.channels[(size_t)c][i * (size_t)dec + (size_t)k];
+        x[i] = acc / (float)(dec * nc);
+    }
+    rate = (uint32_t)std::lround(r);
+    return m >= 64;
+}
+
+// IMA ADPCM, low nibble first: tools/prep_breaks.py's encoder, as app/dsp/adpcm.c decodes it.
+std::vector<uint8_t> adpcmEncode(const std::vector<int16_t>& x)
+{
+    static const int STEP[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
+        66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
+        658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026,
+        4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350,
+        22385, 24623, 27086, 29794, 32767};
+    static const int ADJ[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+    std::vector<uint8_t> out((x.size() + 1) / 2, 0);
+    int pred = 0, idx = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        int d = x[i] - pred, step = STEP[idx], code = 0, diff = step >> 3;
+        if (d < 0) { code = 8; d = -d; }
+        if (d >= step) { code |= 4; d -= step; diff += step; }
+        if (d >= step >> 1) { code |= 2; d -= step >> 1; diff += step >> 1; }
+        if (d >= step >> 2) { code |= 1; diff += step >> 2; }
+        pred = code & 8 ? pred - diff : pred + diff;
+        pred = pred < -32768 ? -32768 : pred > 32767 ? 32767 : pred;
+        idx += ADJ[code & 7];
+        idx = idx < 0 ? 0 : idx > 88 ? 88 : idx;
+        out[i >> 1] = (uint8_t)(out[i >> 1] | code << (4 * (i & 1)));
+    }
+    return out;
+}
+
 // The engine's globals belong to one instance at a time.
 std::atomic<void*> g_owner{nullptr};
 
@@ -107,6 +249,7 @@ public:
         void* none = nullptr;
         owner_ = g_owner.compare_exchange_strong(none, this);
         loadBank();
+        loadUser();
         declareParams();
         captureKickPresets();
     }
@@ -135,6 +278,7 @@ public:
     int pPercPre[3], pPercLvl[3], pPercTune[3], pPercDecay[3], pPercTone[3];
     int pSeq[4][16];
     int pSeqOn;
+    int pUserBrk, pPercSmp[3], pSmpTune[3], pSmpFade[3];
 
     void declareParams()
     {
@@ -304,7 +448,24 @@ public:
                                                 false));
             }
         pSeqOn = addParam(boolParam("seqon", "Drum Seq", true));
-        int st = !owner_ ? 1 : breaks_.empty() ? 2 : 0;
+        // USER: the player's own breaks and one-shots (16 places each, OFF first; their names as found at load)
+        std::vector<std::string> ub{"OFF"}, us{"OFF"};
+        for (int i = 0; i < kUserSlots; ++i) {
+            ub.push_back(i < nUser_ ? std::string(breaks_[(size_t)(nBank_ + i)].b.name) : "EMPTY " + std::to_string(i + 1));
+            us.push_back(i < (int)smps_.size() ? smps_[(size_t)i].name : "EMPTY " + std::to_string(i + 1));
+        }
+        pUserBrk = addParam(choiceParam("ubrk", "User Break", ub, 0));
+        static const char* const SMP_NAME[3] = {"Snare Smp", "Hat Smp", "Clap Smp"};
+        static const char* const SMP_ID[3] = {"snsmp", "hatsmp", "clapsmp"};
+        for (int d = 0; d < 3; ++d) pPercSmp[d] = addParam(choiceParam(SMP_ID[d], SMP_NAME[d], us, 0));
+        // a sample's own pitch and fade (the synthesis keeps its TUNE and DECAY): as recorded, whole, to begin with
+        static const char* const SMP_SHORT[3] = {"Snare", "Hat", "Clap"};
+        for (int d = 0; d < 3; ++d) {
+            std::string id = SMP_ID[d], nm = SMP_SHORT[d];
+            pSmpTune[d] = addParam(intParam((id + "tune").c_str(), (nm + " S.Tune").c_str(), -12, 12, 0, "st"));
+            pSmpFade[d] = addParam(intParam((id + "fade").c_str(), (nm + " S.Fade").c_str(), 0, 100, 100, ""));
+        }
+        int st = !owner_ ? 1 : nBank_ == 0 ? 2 : 0;
         set(pStatus, (float)st);
     }
     static int pct(float v) { return (int)(v * 100.0f + 0.5f); }
@@ -361,6 +522,13 @@ public:
     bool formatValue(int index, float plain, std::string& out) override
     {
         char t[32];
+        for (int d = 0; d < 3; ++d)
+            if (index == pSmpFade[d]) {           // the fade to -40 dB, or none
+                float ms = perc_sample_ms(plain * 0.01f);
+                if (ms <= 0.0f) out = "WHOLE";
+                else { std::snprintf(t, sizeof t, "%d ms", (int)(ms + 0.5f)); out = t; }
+                return true;
+            }
         for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
             int which = index == pFxA[k] ? 0 : index == pFxB[k] ? 1 : index == pFxC[k] ? 2 : -1;
             if (which < 0) continue;
@@ -463,6 +631,7 @@ public:
         brk_fx_delay_buffer(dub_.data(), kDubLen);
         kick_init();
         perc_init();
+        smpSeen_[0] = smpSeen_[1] = smpSeen_[2] = -1;   // (the samples handed to the engine again)
         ovl_init(ovlLine_.data());
         for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
             brk_mbc_t m;
@@ -538,9 +707,70 @@ public:
             for (int k = 11; k >= 0 && (b.b.name[k] == ' ' || b.b.name[k] == '\0'); --k) b.b.name[k] = '\0';
             breaks_.push_back(std::move(b));
         }
+        nBank_ = (int)breaks_.size();
+    }
+
+    // The player's breaks (after the bank's, in breaks_) and one-shots, from the folders userWavs() names.
+    void loadUser()
+    {
+        for (const std::string& f : userWavs("Breaks")) {
+            std::vector<float> x;
+            uint32_t rate = 0;
+            if (!readMono(f, kUserBreakMaxSec, x, rate)) continue;
+            double dur = (double)x.size() / rate, nb = bpmFromName(f), bpm = 0.0;
+            int bars = 2;
+            if (nb > 0.0) {                      // the name's tempo: the bars it makes of the length
+                bars = (int)std::lround(nb * dur / 240.0);
+                bars = bars < 1 ? 1 : bars > 4 ? 4 : bars;
+            } else {                             // none: the one of 2, 1, 4 bars that gives a break's tempo
+                for (int t : {2, 1, 4})
+                    if (t * 240.0 / dur >= 85.0 && t * 240.0 / dur <= 190.0) { bars = t; break; }
+            }
+            bpm = bars * 240.0 / dur;            // the loop's own tempo, exactly its length
+            if (bpm < 40.0 || bpm > 300.0) continue;
+            double rms = 0.0, peak = 0.0;        // its level: about the bank's (RMS -14 dBFS), never clipped
+            for (float v : x) { rms += (double)v * v; peak = std::max(peak, (double)std::fabs(v)); }
+            rms = std::sqrt(rms / (double)x.size());
+            if (peak < 1e-4) continue;
+            double g = rms > 1e-6 ? 0.2 / rms : 1.0;
+            g = std::min(g, 8.0);
+            g = std::min(g, 0.98 / peak);
+            Break b;
+            b.pcm.resize(x.size());
+            for (size_t i = 0; i < x.size(); ++i) b.pcm[i] = (int16_t)std::lround(std::max(-1.0, std::min(1.0, x[i] * g)) * 32767.0);
+            b.b.len = (uint32_t)x.size();
+            b.b.rate = rate;
+            b.b.bpm_x100 = (uint32_t)std::lround(bpm * 100.0);
+            b.b.bars = (uint32_t)bars;
+            b.b.nslices = (uint32_t)std::min(16 * bars, (int)BRK_MAX_SLICES);   // on an even grid, as the bank's
+            for (uint32_t k = 0; k <= b.b.nslices; ++k) b.b.slice[k] = (uint32_t)((uint64_t)b.b.len * k / b.b.nslices);
+            b.b.split = 0u;
+            std::string nm = shortName(f);
+            std::memset(b.b.name, 0, sizeof b.b.name);
+            std::memcpy(b.b.name, nm.data(), std::min(nm.size(), (size_t)12));
+            breaks_.push_back(std::move(b));
+        }
+        nUser_ = (int)breaks_.size() - nBank_;
         for (Break& b : breaks_) {                // (the pointers once the vector stops moving)
             b.b.pcm = b.pcm.data();
             brk_auto_roles(&b.b);                 // its Slice Map (kick, snare, hat), for CHAOS
+        }
+        for (const std::string& f : userWavs("Samples")) {
+            std::vector<float> x;
+            uint32_t rate = 0;
+            if (!readMono(f, kUserSampleMaxSec, x, rate)) continue;
+            double peak = 0.0;
+            for (float v : x) peak = std::max(peak, (double)std::fabs(v));
+            if (peak < 1e-4) continue;
+            double g = 0.89 / peak;              // its peak at -1 dBFS
+            std::vector<int16_t> p(x.size());
+            for (size_t i = 0; i < x.size(); ++i) p[i] = (int16_t)std::lround(x[i] * g * 32767.0);
+            UserSample s;
+            s.adpcm = adpcmEncode(p);
+            s.len = (uint32_t)p.size();
+            s.rate = rate;
+            s.name = shortName(f);
+            smps_.push_back(std::move(s));
         }
     }
 
@@ -559,8 +789,8 @@ public:
 
     void applyAll()
     {
-        int nb = (int)breaks_.size();
-        int want = nb ? clampi(getInt(pBreak), 0, nb - 1) : -1;
+        int ub = getInt(pUserBrk);            // a break of the player's, when picked, over the bank's
+        int want = ub >= 1 && ub <= nUser_ ? nBank_ + ub - 1 : nBank_ ? clampi(getInt(pBreak), 0, nBank_ - 1) : -1;
         if (want != curBreak_ && want >= 0) {
             if (curBreak_ < 0 || !playing_) brk_set_break(&breaks_[(size_t)want].b);
             else brk_swap_break(&breaks_[(size_t)want].b);   // (playing: at the next step)
@@ -659,6 +889,27 @@ public:
             pc.v[d].tone = g01(pPercTone[d]);
         }
         pc.volume = g01(pPercVol);
+        for (int d = 0; d < 3; ++d) {             // a drum's one-shot of the player's: played instead of the synthesis
+            int s = getInt(pPercSmp[d]);
+            s = s >= 1 && s <= (int)smps_.size() ? s : 0;
+            if (s != smpSeen_[d]) {
+                uint8_t x[PX_N] = {0};
+                if (s) {
+                    const UserSample& u = smps_[(size_t)(s - 1)];
+                    perc_set_sample((uint32_t)d, u.adpcm.data(), u.len, u.rate);
+                    x[PX_RSV] = PX_SAMPLE;
+                } else {
+                    perc_set_sample((uint32_t)d, nullptr, 0u, 0u);
+                }
+                perc_set_x((uint32_t)d, x);
+                smpSeen_[d] = s;
+            }
+        }
+        for (int d = 0; d < 3; ++d)
+            if (smpSeen_[d] > 0) {                // a sample: its own pitch (+-12 semitones) and fade
+                pc.v[d].tune = 0.5f + (float)getInt(pSmpTune[d]) * (1.0f / 24.0f);
+                pc.v[d].decay = g01(pSmpFade[d]);
+            }
         perc_set(&pc);
         for (int d = 0; d < 4; ++d) {
             uint32_t m = 0u;
@@ -958,6 +1209,9 @@ private:
     std::atomic<bool> dirty_{true};
     std::atomic<int> laneCmd_{0};
     std::vector<Break> breaks_;
+    int nBank_ = 0, nUser_ = 0;              // breaks_: the bank's, then the player's
+    std::vector<UserSample> smps_;
+    int smpSeen_[3] = {-1, -1, -1};
     std::vector<kick_t> kickPresets_;
     std::vector<int16_t> dub_, rumble_, ovlLine_;
     int curBreak_ = -1, sound_ = 0, kickPreSeen_ = 0, percPreSeen_[3] = {0, 0, 0}, fxTypeSeen_[BRK_FX_SLOTS] = {},

@@ -43,8 +43,11 @@ def argb(c, a=255):
 # A page: (function key, page, sub-page, controls by COLUMN (each a Q-Link group of four), extra panels).
 # A control: "Name" (a knob: the kind follows the parameter), or (name, widget): knob, bi (centre-zero knob), menu
 # (knob whose double tap lists the choices), toggle, button (momentary), step (a SEQ pad); None: empty.
-BI = {"Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
+BI = {"Snare S.Tune", "Hat S.Tune", "Clap S.Tune", "Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
 BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane"}
+# the player's own sounds: their names are the files found when the plugin loads, so no fixed list on the skin (the MPC
+# shows the plugin's own text; the knob runs through the 17 places)
+USER = {"User Break", "Snare Smp", "Hat Smp", "Clap Smp"}
 
 PAGES = []
 
@@ -57,6 +60,9 @@ page(0, "MAIN", "PLAY", [["Break", "Sound", "Pitch", "Pitch Mode"], ["Gate", "Sw
                          ["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"], ["DJ Filter", "FX Wet", "Break Lvl", "Master"]])
 page(0, "MAIN", "MIX", [["Kick Vol", "Drums Vol", "Duck", "Duck Rel"], ["Drums Path", "Drum Filter", "Drum Flt", "Drum Seq"],
                         ["Break Lvl", "FX Wet", "Master", "Status"], [None, None, None, None]], extra=["padmap"])
+page(0, "MAIN", "USER", [["User Break", "Break", "Pitch", "Break Lvl"], ["Snare Smp", "Snare S.Tune", "Snare S.Fade", "Drums Vol"],
+                         ["Hat Smp", "Hat S.Tune", "Hat S.Fade", None], ["Clap Smp", "Clap S.Tune", "Clap S.Fade", None]],
+     extra=["userhelp"])
 page(1, "GLITCH", "LIVE", [["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"],
                            ["Glitch REC", "Clear Lane", "Undo Lane", "Random Lane"], [None] * 4, [None] * 4],
      extra=["bankpads"])
@@ -363,6 +369,7 @@ def main():
     step_png(out / "kg_step_off.png", False)
     header_png(out / "kg_header.png")
     panel_png(out / "kg_panel2.png", 598, 559)
+    panel_png(out / "kg_panel_row.png", 598, 107)
     panel_png(out / "kg_panel3.png", 918, 559)
     for name, col in (("a", AMBER), ("b", CYAN), ("c", (200, 120, 255)), ("d", (120, 230, 150))):
         cell_png(out / ("kg_cell_%s.png" % name), 140, 60, col)
@@ -378,6 +385,8 @@ def main():
             return widget
         if name in BUTTONS:
             return "button"
+        if name in USER:
+            return "knob"
         if p["kind"] == "bool":
             return "toggle"
         if p["kind"] == "choice":
@@ -434,7 +443,7 @@ def main():
 
     repl = []
     for p in info["params"]:
-        if p["kind"] in ("choice", "bool") and p["choices"]:
+        if p["kind"] in ("choice", "bool") and p["choices"] and p["name"] not in USER:
             repl.append(o(("key", "Parameter %d" % p["index"]), ("value", p["choices"])))
     tui = o(("pageData", o(("version", 1),
                            ("componentDefinitions", o(("version", 2), ("importFiles", []),
@@ -472,6 +481,11 @@ def extra_panel(kind, pidx):
                 "ONE REVERB AND ONE DELAY IN THE CHAIN", "DELAY = THE DUB PAD'S LINE (DUB / FILTER)"]
         for i, s in enumerate(tips):
             ch.append(text_entry("tip", s, "690 %d 560 30" % (230 + 36 * i), 18))
+    elif kind == "userhelp":                     # (the slots' last row, under the hat and the clap)
+        ch.append(entry("panel", "Image", image("kg_panel_row.png"), "663 497 598 107"))
+        ch.append(text_entry("u1", "YOUR .WAV: K-GLITCH/BREAKS, K-GLITCH/SAMPLES", "682 505 570 30", 18, CYA_T, weight="Bold"))
+        ch.append(text_entry("u2", "AT THE DRIVE'S ROOT, 16 EACH. TEMPO IN THE NAME:", "682 536 570 28", 17, TEXT))
+        ch.append(text_entry("u3", "\"AMEN 172.WAV\". NEW FILES: LOAD THE PLUGIN AGAIN", "682 564 570 28", 17, TEXT))
     elif kind == "dubhelp":
         ch.append(entry("panel", "Image", image("kg_panel2.png"), "663 45 598 559"))
         ch.append(text_entry("title", "DUB AND FILTER PADS", "690 60 540 40", 30, AMB_T, weight="Bold"))
