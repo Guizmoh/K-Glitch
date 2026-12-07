@@ -1,0 +1,978 @@
+// SPDX-License-Identifier: MPL-2.0
+// K-GLITCH for MPC: the FM-1 firmware's EXPERT mode as a VST2 instrument for Akai MPC standalone (MPC OS 3.10.1+).
+//
+// The sound is the firmware's own engine, unchanged (app/dsp: brk.c, brk_fx.c, kick.c, perc.c, ovl.c, plain C): the break
+// cut into slices and played in time, K-GLITCH's 48 GLITCH effects (CHOP, DESTROY, BEAT) live and on a 16-step lane with
+// its TRIG conditions, the black keys' performance pads, the white keys' slice loops, the generator and CHAOS, the 4-slot
+// FX chain, the kick and the drums. This file is the plugin around it (the MPC Plugin SDK's framework, sdk/framework):
+// parameters, the MPC's transport and pads, the break bank.
+//
+// The engine is one set of globals (it was written for one FM-1): one K-GLITCH plays at a time. A second instance in the
+// same project stays silent and says so on its MAIN page (Status).
+//
+// MIDI (any channel), on the MPC's default pad notes:
+//   bank A  37..52   the GLITCH bank's 16 effects, on while the pad is held (REC + GLITCH REC: into the lane)
+//   bank B  53..68   slices 1..16 (a white key: held, it loops its slice)
+//   bank C  69..79   the performance pads: ROLL 1/8 ROLL 1/16 ROLL 1/32 REVERSE FREEZE HALF VINYL GATE RANDOM FILTER DUB
+//           80..83   KICK SNARE HAT CLAP     84  KILL BREAK (the break out while held)
+//   bank D  85..100  slices 17..32
+
+#include "mpc_plugin.h"
+
+#define _Static_assert static_assert   // (brk_bank.h is C11)
+extern "C" {
+#include "brk.h"
+#include "brk_fx.h"
+#include "brk_bank.h"
+#include "kick.h"
+#include "perc.h"
+#include "ovl.h"
+}
+
+#include <algorithm>
+#include <atomic>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int kBlock = 128;                       // the engine's block (the MPC's can be 32..512)
+constexpr uint32_t kDubLen = 176400u;             // the dub delay's line: 2 s a side (the VST's, app.c CH_DUB_LEN)
+constexpr int kLaneSteps = 16;
+constexpr int kLimLA = 64;                        // the output limiter's look-ahead (app.c LIM_LA)
+
+constexpr int NOTE_GLITCH = 37, NOTE_SLICE_A = 53, NOTE_PAD = 69, NOTE_KICK = 80, NOTE_SNARE = 81, NOTE_HAT = 82,
+              NOTE_CLAP = 83, NOTE_KILL = 84, NOTE_SLICE_B = 85;
+
+const char* const SOUND_NAME[3] = {"LOAF", "CHOPPAH", "RAW"};
+const char* const KGQ_NAME[KGQ_N] = {"ALWAYS", "1:2", "2:2", "1:3", "2:3", "3:3", "1:4", "2:4", "3:4", "4:4",
+                                     "FIRST", "NOT FIRST", "PREV", "NOT PREV"};
+const float SNAP_SL[7] = {0.0f, 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+const char* const SNAP_NAME[7] = {"FREE", "1/8 SL", "1/4 SL", "1/2 SL", "1 SLICE", "2 SL", "4 SL"};
+const char* const FRZ_NAME[4] = {"SLICE", "1/2", "1/4", "1/8"};
+const char* const DFT_NAME[BRK_DFTS] = {"CLASSIC", "SMOOTH", "SOFT", "RESO"};
+const uint32_t MATH_N[6] = {0u, 3u, 5u, 7u, 11u, 13u};
+const char* const MATH_NAME[6] = {"OFF", "3", "5", "7", "11", "13"};
+const uint32_t PHRASE_N[5] = {0u, 2u, 4u, 8u, 16u};
+const char* const PHRASE_NAME[5] = {"OFF", "2 BARS", "4 BARS", "8 BARS", "16 BARS"};
+const char* const PAD_NAME[BRK_NPADS] = {"ROLL 1/8", "ROLL 1/16", "ROLL 1/32", "REVERSE", "FREEZE", "HALF",
+                                         "VINYL", "GATE", "RANDOM", "FILTER", "DUB"};
+
+std::vector<std::string> names(const char* const* a, int n)
+{
+    std::vector<std::string> v;
+    for (int i = 0; i < n; ++i) v.push_back(a[i]);
+    return v;
+}
+
+inline float softLim(float x)                     // app.c lim_soft: over 0.95 rounded off, never reaching 1
+{
+    float a = x < 0.0f ? -x : x;
+    if (a <= 0.95f) return x;
+    a = 0.95f + 0.05f * (1.0f - 1.0f / (1.0f + (a - 0.95f) * 20.0f));
+    return x < 0.0f ? -a : a;
+}
+
+// One break of the bank, decoded: its PCM and the engine's description of it.
+struct Break
+{
+    std::vector<int16_t> pcm;
+    brk_break_t b{};
+};
+
+// The engine's globals belong to one instance at a time.
+std::atomic<void*> g_owner{nullptr};
+
+} // namespace
+
+class KGlitch : public mpc::Plugin
+{
+public:
+    static mpc::PluginInfo makeInfo()
+    {
+        mpc::PluginInfo i;
+        i.name = "K-GLITCH";
+        i.vendor = "OMNIPOTARD";
+        i.uniqueId = MPC_FOURCC('O', 'K', 'g', 'l');   // == "uid" in plugin.json
+        i.version = 1000;
+        i.isInstrument = true;
+        i.numInputs = 0;
+        i.numOutputs = 2;
+        i.tailSamples = 44100 * 4;
+        return i;
+    }
+
+    KGlitch() : mpc::Plugin(makeInfo())
+    {
+        void* none = nullptr;
+        owner_ = g_owner.compare_exchange_strong(none, this);
+        loadBank();
+        declareParams();
+        captureKickPresets();
+    }
+
+    ~KGlitch() override
+    {
+        if (owner_) g_owner.store(nullptr);
+    }
+
+    // ------------------------------------------------------------------ parameters --
+    // Every index is kept in a member; the order below is the order on the MPC and in saved projects (ids never change).
+    int pBreak, pSound, pPitch, pPMode, pGate, pSwing, pSnap, pHalf, pBank, pKgAmt, pDensity, pLaneOn, pDJ, pFxWet,
+        pBrkLvl, pMaster;
+    int pKickVol, pPercVol, pDuck, pDuckRel, pDrumsChain, pDrumFlt, pDrumFltType, pStatus;
+    int pLaneFx[kLaneSteps], pLaneCond[kLaneSteps], pLaneChance[kLaneSteps];
+    int pGlitchRec, pLaneClear, pLaneUndo, pLaneRnd;
+    int pCplx, pAnchor, pRoll, pFill, pPhrase, pChAmt, pChMath, pChRolls, pChSeed, pKeyLen, pKeyPitch, pKeyMode,
+        pKeyDecay;
+    int pRollDiv[3], pRollLvl, pRollDecay, pRevSpeed, pFrzLen, pFrzPitch, pHalfSpeed, pStopBeats, pSpinSteps, pGateDiv,
+        pGateLen, pRndAmt, pRndPitch;
+    int pFxType[BRK_FX_SLOTS], pFxOn[BRK_FX_SLOTS], pFxA[BRK_FX_SLOTS], pFxB[BRK_FX_SLOTS], pFxC[BRK_FX_SLOTS],
+        pFxMix[BRK_FX_SLOTS];
+    int pDubDiv, pDubFb, pDubTone, pDubMix, pFltRes, pFltSpeed;
+    int pKickPre, pKickInt, pKickTerror, pKickTerror2, pSubLvl, pSubPitch, pSubDecay, pSubTone, pPunchLvl, pPunchPitch,
+        pPunchDecay, pGritLvl, pClickLvl;
+    int pPercPre[3], pPercLvl[3], pPercTune[3], pPercDecay[3], pPercTone[3];
+    int pSeq[4][16];
+    int pSeqOn;
+
+    void declareParams()
+    {
+        using namespace mpc;
+        std::vector<std::string> brkNames;
+        for (const Break& b : breaks_) brkNames.push_back(b.b.name);
+        if (brkNames.empty()) brkNames.push_back("NO BANK");
+        if (brkNames.size() == 1) brkNames.push_back(brkNames[0]);   // (a choice needs two)
+
+        // MAIN › PLAY
+        pBreak = addParam(choiceParam("brk", "Break", brkNames, 0));
+        pSound = addParam(choiceParam("snd", "Sound", names(SOUND_NAME, 3), 0));
+        pPitch = addParam(intParam("pitch", "Pitch", -12, 12, 0, "st"));
+        pPMode = addParam(choiceParam("pmode", "Pitch Mode", {"KEEP LEN", "SPEED"}, 0));
+        pGate = addParam(intParam("gate", "Gate", 5, 100, 100, "%"));
+        pSwing = addParam(intParam("swing", "Swing", 50, 75, 50, "%"));
+        pSnap = addParam(choiceParam("snap", "Key Snap", names(SNAP_NAME, 7), 4));
+        pHalf = addParam(boolParam("half", "Half Time", false));
+        pBank = addParam(choiceParam("kgbank", "Glitch Bank", names(KGC_BANK_NAME, KGC_BANKS), 0));
+        pKgAmt = addParam(intParam("kgamt", "Glitch Amt", 0, 100, 60, "%"));
+        pDensity = addParam(intParam("kgdens", "Density", 0, 100, 100, "%"));
+        pLaneOn = addParam(boolParam("kglane", "Glitch Lane", true));
+        pDJ = addParam(intParam("dj", "DJ Filter", -100, 100, 0));
+        pFxWet = addParam(intParam("fxwet", "FX Wet", 0, 100, 100, "%"));
+        pBrkLvl = addParam(intParam("brklvl", "Break Lvl", 0, 100, 100, "%"));
+        pMaster = addParam(floatParam("master", "Master", -24.0f, 6.0f, 0.0f, "dB", 1));
+        // MAIN › MIX
+        pKickVol = addParam(intParam("kickvol", "Kick Vol", 0, 100, 80, "%"));
+        pPercVol = addParam(intParam("percvol", "Drums Vol", 0, 100, 80, "%"));
+        pDuck = addParam(intParam("duck", "Duck", 0, 100, 0, "%"));
+        pDuckRel = addParam(intParam("duckrel", "Duck Rel", 10, 500, 75, "ms"));
+        pDrumsChain = addParam(choiceParam("drchain", "Drums Path", {"AROUND FX", "INTO FX"}, 0));
+        pDrumFlt = addParam(intParam("drflt", "Drum Filter", -100, 100, 0));
+        pDrumFltType = addParam(choiceParam("drflttype", "Drum Flt", names(DFT_NAME, BRK_DFTS), 1));
+        pStatus = addParam(choiceParam("status", "Status", {"READY", "2ND INSTANCE", "NO BANK"}, 0));
+        // GLITCH: the lane, a step each
+        std::vector<std::string> fxNames;
+        fxNames.push_back("--");
+        for (int e = 1; e < KGC_N; ++e) fxNames.push_back(KGC_NAME[e]);
+        std::vector<std::string> chNames;
+        for (int k = 0; k < 16; ++k) chNames.push_back(std::to_string(100 - k * 625 / 100) + "%");
+        for (int s = 0; s < kLaneSteps; ++s) {
+            std::string n = std::to_string(s + 1);
+            pLaneFx[s] = addParam(choiceParam(("lfx" + n).c_str(), ("Step " + n).c_str(), fxNames, 0));
+        }
+        for (int s = 0; s < kLaneSteps; ++s) {
+            std::string n = std::to_string(s + 1);
+            pLaneCond[s] = addParam(choiceParam(("lcn" + n).c_str(), ("Cond " + n).c_str(), names(KGQ_NAME, KGQ_N), 0));
+        }
+        for (int s = 0; s < kLaneSteps; ++s) {
+            std::string n = std::to_string(s + 1);
+            pLaneChance[s] = addParam(choiceParam(("lch" + n).c_str(), ("Chance " + n).c_str(), chNames, 0));
+        }
+        pGlitchRec = addParam(boolParam("kgrec", "Glitch REC", false));
+        pLaneClear = addParam(boolParam("kgclear", "Clear Lane", false));
+        pLaneUndo = addParam(boolParam("kgundo", "Undo Lane", false));
+        pLaneRnd = addParam(boolParam("kgrnd", "Random Lane", false));
+        // BREAK › GEN
+        pCplx = addParam(intParam("cplx", "Complexity", 0, 100, 0, "%"));
+        pAnchor = addParam(intParam("anchor", "Anchor", 0, 100, 70, "%"));
+        pRoll = addParam(intParam("groll", "Rolls", 0, 100, 30, "%"));
+        pFill = addParam(intParam("fill", "Fills", 0, 100, 50, "%"));
+        pPhrase = addParam(choiceParam("phrase", "Phrase", names(PHRASE_NAME, 5), 2));
+        pChAmt = addParam(intParam("chamt", "Chaos", 0, 100, 0, "%"));
+        pChMath = addParam(choiceParam("chmath", "Math", names(MATH_NAME, 6), 0));
+        pChRolls = addParam(intParam("chrolls", "Chaos Rolls", 0, 100, 0, "%"));
+        pChSeed = addParam(intParam("chseed", "Chaos Seed", 0, 255, 1));
+        std::vector<std::string> keyLens;
+        for (int i = 0; i < (int)BRK_KEY_LENS; ++i) {
+            float v = BRK_KEY_SLICES[i];
+            char t[16];
+            if (v < 1.0f) std::snprintf(t, sizeof t, "1/%d SL", (int)(1.0f / v + 0.5f));
+            else if (v == (float)(int)v) std::snprintf(t, sizeof t, "%d SL", (int)v);
+            else std::snprintf(t, sizeof t, "%.2g SL", (double)v);
+            if (BRK_KEY_SLICES[i] == 0.75f) std::snprintf(t, sizeof t, "3/4 SL");
+            keyLens.push_back(t);
+        }
+        pKeyLen = addParam(choiceParam("keylen", "Key Length", keyLens, 3));
+        pKeyPitch = addParam(intParam("keypitch", "Key Pitch", -12, 12, 0, "st"));
+        pKeyMode = addParam(choiceParam("keymode", "Key Mode", names(BRK_KEY_MODE_NAME, BRK_KEY_MODES), 0));
+        pKeyDecay = addParam(intParam("keydecay", "Key Decay", 0, 15, 0));
+        // BREAK › PADS
+        brk_padset_t pd;
+        brk_padset_defaults(&pd);
+        for (int i = 0; i < 3; ++i) {
+            std::string n = std::to_string(i + 1);
+            pRollDiv[i] = addParam(choiceParam(("rolldiv" + n).c_str(), ("Roll " + n + " Rate").c_str(),
+                                               names(BRK_ROLL_DIV_NAME, BRK_ROLL_DIVS), pd.roll_div[i]));
+        }
+        pRollLvl = addParam(intParam("rolllvl", "Roll Level", 5, 100, 100, "%"));
+        pRollDecay = addParam(intParam("rolldecay", "Roll Decay", -90, 90, 0, "%"));
+        pRevSpeed = addParam(floatParam("revspeed", "Rev Speed", 0.5f, 2.0f, 1.0f, "x", 2));
+        pFrzLen = addParam(choiceParam("frzlen", "Freeze Len", names(FRZ_NAME, 4), 0));
+        pFrzPitch = addParam(intParam("frzpitch", "Freeze Pitch", -12, 12, 0, "st"));
+        pHalfSpeed = addParam(floatParam("halfspeed", "Half Speed", 0.25f, 0.75f, 0.5f, "x", 2));
+        pStopBeats = addParam(floatParam("stopbeats", "Vinyl Stop", 0.25f, 16.0f, 1.0f, "beats", 2, 0.5f));
+        pSpinSteps = addParam(floatParam("spinsteps", "Vinyl Spin", 0.25f, 8.0f, 1.0f, "16th", 2, 0.5f));
+        pGateDiv = addParam(choiceParam("gatediv", "Gate Rate", names(BRK_GATE_DIV_NAME, BRK_GATE_DIVS), 1));
+        pGateLen = addParam(intParam("gatelen", "Gate Len", 10, 90, 50, "%"));
+        pRndAmt = addParam(intParam("rndamt", "Random Amt", 0, 100, 100, "%"));
+        pRndPitch = addParam(intParam("rndpitch", "Rnd Pitch", 0, 12, 0, "st"));
+        // FX: the chain's four slots, then the pads' DUB and FILTER
+        brk_fx_t fd;
+        brk_fx_defaults(&fd);
+        for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
+            std::string n = std::to_string(k + 1);
+            pFxType[k] = addParam(choiceParam(("fx" + n + "type").c_str(), ("FX" + n + " Type").c_str(),
+                                              names(BRK_FXT_NAME, BRK_NFXT), fd.slot[k].type));
+            pFxOn[k] = addParam(boolParam(("fx" + n + "on").c_str(), ("FX" + n + " On").c_str(), fd.slot[k].on != 0));
+            pFxA[k] = addParam(floatParam(("fx" + n + "a").c_str(), ("FX" + n + " A").c_str(), 0, 1, fd.slot[k].p[0]));
+            pFxB[k] = addParam(floatParam(("fx" + n + "b").c_str(), ("FX" + n + " B").c_str(), 0, 1, fd.slot[k].p[1]));
+            pFxC[k] = addParam(floatParam(("fx" + n + "c").c_str(), ("FX" + n + " C").c_str(), 0, 1, fd.slot[k].p[2]));
+            pFxMix[k] = addParam(intParam(("fx" + n + "mix").c_str(), ("FX" + n + " Mix").c_str(), 0, 100,
+                                          (int)(fd.slot[k].mix * 100.0f + 0.5f), "%"));
+            fxTypeSeen_[k] = fd.slot[k].type;
+        }
+        pDubDiv = addParam(choiceParam("dubdiv", "Dub Time", names(BRK_DUB_DIV_NAME, BRK_DUB_DIVS), fd.dub_div));
+        pDubFb = addParam(intParam("dubfb", "Dub Fdbk", 0, 95, (int)(fd.dub_fb * 100.0f + 0.5f), "%"));
+        pDubTone = addParam(intParam("dubtone", "Dub Tone", 0, 100, (int)(fd.dub_tone * 100.0f + 0.5f), "%"));
+        pDubMix = addParam(intParam("dubmix", "Dub Mix", 0, 100, (int)(fd.dub_mix * 100.0f + 0.5f), "%"));
+        pFltRes = addParam(intParam("fltres", "Filter Res", 0, 95, (int)(fd.flt_res * 100.0f + 0.5f), "%"));
+        pFltSpeed = addParam(intParam("fltspeed", "Filter Speed", 0, 100, (int)(fd.flt_speed * 100.0f + 0.5f), "%"));
+        // KICK
+        std::vector<std::string> kickNames;
+        for (int i = 0; i < (int)KICK_PRESETS_ON; ++i) kickNames.push_back(KICK_PRESET_NAME[KICK_PRESET_ORD[i]]);
+        int rotterdam = 0;
+        for (int i = 0; i < (int)KICK_PRESETS_ON; ++i)
+            if (KICK_PRESET_ORD[i] == KICK_PRESET_ROTTERDAM) rotterdam = i;
+        pKickPre = addParam(choiceParam("kickpre", "Kick Preset", kickNames, rotterdam));
+        kickPreSeen_ = rotterdam;
+        kick_t kd;
+        kick_defaults(&kd);
+        pKickInt = addParam(intParam("kickint", "Intensity", 0, 100, (int)(kd.intensity * 100.0f + 0.5f), "%"));
+        pKickTerror = addParam(intParam("kickterr", "Terror", 0, 100, KICK_TERROR(&kd), "%"));
+        pKickTerror2 = addParam(intParam("kickterr2", "Terror 2", 0, 100, KICK_TERROR2(&kd), "%"));
+        pSubLvl = addParam(intParam("sublvl", "Sub Level", 0, 100, pct(kd.l[KL_SUB].level), "%"));
+        pSubPitch = addParam(intParam("subpitch", "Sub Pitch", 0, 100, pct(kd.l[KL_SUB].pitch), "%"));
+        pSubDecay = addParam(intParam("subdecay", "Sub Decay", 0, 100, pct(kd.l[KL_SUB].decay), "%"));
+        pSubTone = addParam(intParam("subtone", "Sub Tone", 0, 100, pct(kd.l[KL_SUB].tone), "%"));
+        pPunchLvl = addParam(intParam("punchlvl", "Punch Level", 0, 100, pct(kd.l[KL_PUNCH].level), "%"));
+        pPunchPitch = addParam(intParam("punchpitch", "Punch Pitch", 0, 100, pct(kd.l[KL_PUNCH].pitch), "%"));
+        pPunchDecay = addParam(intParam("punchdecay", "Punch Decay", 0, 100, pct(kd.l[KL_PUNCH].decay), "%"));
+        pGritLvl = addParam(intParam("gritlvl", "Grit Level", 0, 100, pct(kd.l[KL_GRIT].level), "%"));
+        pClickLvl = addParam(intParam("clicklvl", "Click Level", 0, 100, pct(kd.l[KL_CLICK].level), "%"));
+        // DRUMS: the snare, the hat, the clap
+        static const char* const DRUM[3] = {"Snare", "Hat", "Clap"};
+        static const char* const DRUM_ID[3] = {"sn", "hat", "clap"};
+        perc_t pdf;
+        perc_defaults(&pdf);
+        for (int d = 0; d < 3; ++d) {
+            std::string id = DRUM_ID[d], nm = DRUM[d];
+            pPercPre[d] = addParam(choiceParam((id + "pre").c_str(), (nm + " Preset").c_str(),
+                                               names(PERC_PRESET_NAME[d], PERC_PRESETS), 0));
+            pPercLvl[d] = addParam(intParam((id + "lvl").c_str(), (nm + " Level").c_str(), 0, 100, pct(pdf.v[d].level), "%"));
+            pPercTune[d] = addParam(intParam((id + "tune").c_str(), (nm + " Tune").c_str(), 0, 100, pct(pdf.v[d].tune), "%"));
+            pPercDecay[d] = addParam(intParam((id + "dec").c_str(), (nm + " Decay").c_str(), 0, 100, pct(pdf.v[d].decay), "%"));
+            pPercTone[d] = addParam(intParam((id + "tone").c_str(), (nm + " Tone").c_str(), 0, 100, pct(pdf.v[d].tone), "%"));
+            percPreSeen_[d] = 0;
+        }
+        // SEQ: the drums' 16 steps
+        static const char* const SEQ[4] = {"K", "S", "H", "C"};
+        static const char* const SEQ_ID[4] = {"sk", "ss", "sh", "sc"};
+        for (int d = 0; d < 4; ++d)
+            for (int s = 0; s < 16; ++s) {
+                std::string n = std::to_string(s + 1);
+                pSeq[d][s] = addParam(boolParam((std::string(SEQ_ID[d]) + n).c_str(), (std::string(SEQ[d]) + " " + n).c_str(),
+                                                false));
+            }
+        pSeqOn = addParam(boolParam("seqon", "Drum Seq", true));
+        int st = !owner_ ? 1 : breaks_.empty() ? 2 : 0;
+        set(pStatus, (float)st);
+    }
+    static int pct(float v) { return (int)(v * 100.0f + 0.5f); }
+
+    // A preset chosen, or an effect put in a slot: its own settings into the knobs (as the firmware does). A project's
+    // load restores the knobs after it (they come later in the saved order), so a saved sound comes back as saved.
+    void parameterChanged(int index, float plain) override
+    {
+        dirty_.store(true, std::memory_order_release);
+        int v = (int)std::lround(plain);
+        if (index == pKickPre && v != kickPreSeen_) {
+            kickPreSeen_ = v;
+            const kick_t& k = kickPresets_[(size_t)clampi(v, 0, (int)KICK_PRESETS_ON - 1)];
+            set(pKickInt, (float)pct(k.intensity));
+            set(pKickTerror, (float)KICK_TERROR(&k));
+            set(pKickTerror2, (float)KICK_TERROR2(&k));
+            set(pSubLvl, (float)pct(k.l[KL_SUB].level));
+            set(pSubPitch, (float)pct(k.l[KL_SUB].pitch));
+            set(pSubDecay, (float)pct(k.l[KL_SUB].decay));
+            set(pSubTone, (float)pct(k.l[KL_SUB].tone));
+            set(pPunchLvl, (float)pct(k.l[KL_PUNCH].level));
+            set(pPunchPitch, (float)pct(k.l[KL_PUNCH].pitch));
+            set(pPunchDecay, (float)pct(k.l[KL_PUNCH].decay));
+            set(pGritLvl, (float)pct(k.l[KL_GRIT].level));
+            set(pClickLvl, (float)pct(k.l[KL_CLICK].level));
+        }
+        for (int d = 0; d < 3; ++d)
+            if (index == pPercPre[d] && v != percPreSeen_[d]) {
+                percPreSeen_[d] = v;
+                perc_voice_t pv;
+                perc_preset(&pv, (uint32_t)d, (uint32_t)clampi(v, 0, (int)PERC_PRESETS - 1));
+                set(pPercLvl[d], (float)pct(pv.level));
+                set(pPercTune[d], (float)pct(pv.tune));
+                set(pPercDecay[d], (float)pct(pv.decay));
+                set(pPercTone[d], (float)pct(pv.tone));
+            }
+        for (int k = 0; k < (int)BRK_FX_SLOTS; ++k)
+            if (index == pFxType[k] && v != fxTypeSeen_[k]) {
+                fxTypeSeen_[k] = v;
+                brk_fxslot_t s;
+                brk_fx_slot_defaults(&s, v);
+                set(pFxA[k], s.p[0]);
+                set(pFxB[k], s.p[1]);
+                set(pFxC[k], s.p[2]);
+                set(pFxMix[k], (float)pct(s.mix));
+                if (v != FXT_EMPTY) set(pFxOn[k], 1.0f);
+            }
+        if ((index == pLaneClear || index == pLaneUndo || index == pLaneRnd) && plain >= 0.5f)
+            laneCmd_.store(index == pLaneClear ? 1 : index == pLaneUndo ? 2 : 3, std::memory_order_release);
+    }
+    static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+    // The FX slots' three settings, shown as the effect reads them (brk_fx.c's mappings).
+    bool formatValue(int index, float plain, std::string& out) override
+    {
+        char t[32];
+        for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
+            int which = index == pFxA[k] ? 0 : index == pFxB[k] ? 1 : index == pFxC[k] ? 2 : -1;
+            if (which < 0) continue;
+            int type = getInt(pFxType[k]);
+            float p = plain;
+            auto hz = [&](float f) {
+                if (f >= 1000.0f) std::snprintf(t, sizeof t, "%.1fk", (double)(f / 1000.0f));
+                else std::snprintf(t, sizeof t, "%d Hz", (int)(f + 0.5f));
+            };
+            auto pc = [&](float f) { std::snprintf(t, sizeof t, "%d%%", (int)(f * 100.0f + 0.5f)); };
+            auto ms = [&](float f) { std::snprintf(t, sizeof t, f < 10.0f ? "%.1f ms" : "%.0f ms", (double)f); };
+            auto db = [&](float f) { std::snprintf(t, sizeof t, "%+.1f dB", (double)f); };
+            switch (type) {
+            case FXT_FILTER:
+                if (which == 0) hz(30.0f * std::exp2(p * 9.06f));
+                else if (which == 1) pc(p);
+                else std::snprintf(t, sizeof t, "%s", p < 0.33f ? "LOW" : p < 0.67f ? "BAND" : "HIGH");
+                break;
+            case FXT_CRUNCH:
+                if (which == 0) std::snprintf(t, sizeof t, "%d bit", (int)(16.0f - 14.0f * p + 0.5f));
+                else if (which == 1) hz(44100.0f * std::exp2(-p * 5.46f));
+                else pc(p);
+                break;
+            case FXT_DRIVE:
+                if (which == 0) std::snprintf(t, sizeof t, "x%.1f", (double)(1.0f + 29.0f * p * p));
+                else pc(p);
+                break;
+            case FXT_PUNCH:
+                if (which == 0) pc(p);
+                else if (which == 1) ms(0.1f + 29.9f * p * p);
+                else ms(20.0f + 480.0f * p);
+                break;
+            case FXT_FLANGER:
+                if (which == 0) std::snprintf(t, sizeof t, "%.2f Hz", (double)(0.02f * std::exp2(p * 9.0f)));
+                else if (which == 1) pc(p);
+                else std::snprintf(t, sizeof t, "%+d%%", (int)((2.0f * p - 1.0f) * 90.0f));
+                break;
+            case FXT_RING:
+                if (which == 0) hz(20.0f * std::exp2(p * 6.64f));
+                else if (which == 1) pc(p);
+                else std::snprintf(t, sizeof t, "-");
+                break;
+            case FXT_TREMOLO:
+                if (which == 0) std::snprintf(t, sizeof t, "%s", BRK_TREM_DIV_NAME[clampi((int)(p * (BRK_TREM_DIVS - 1) + 0.5f), 0, BRK_TREM_DIVS - 1)]);
+                else if (which == 1) pc(p);
+                else std::snprintf(t, sizeof t, "%s %d%%", p < 0.01f ? "TREM" : "PAN", (int)(p * 100.0f + 0.5f));
+                break;
+            case FXT_REVERB:
+                if (which == 2) ms(p * 60.0f);
+                else pc(p);
+                break;
+            case FXT_DELAY:
+                if (which == 0) std::snprintf(t, sizeof t, "%s", BRK_DLY_DIV_NAME[clampi((int)(p * (BRK_DLY_DIVS - 1) + 0.5f), 0, BRK_DLY_DIVS - 1)]);
+                else pc(which == 1 ? p * 0.95f : p);
+                break;
+            case FXT_EQ:
+                db((p - 0.5f) * 24.0f);
+                break;
+            case FXT_TAPE:
+                if (which == 0) db(p * 24.0f);
+                else pc(p);
+                break;
+            case FXT_CLIP:
+                if (which == 0) db(p * 24.0f);
+                else if (which == 1) pc(p);
+                else db(-p * 12.0f);
+                break;
+            default:
+                pc(p);
+                break;
+            }
+            out = t;
+            return true;
+        }
+        if (index == pDJ || index == pDrumFlt) {
+            int v = (int)std::lround(plain);
+            if (v == 0) out = "OFF";
+            else { std::snprintf(t, sizeof t, "%s %d", v < 0 ? "LP" : "HP", v < 0 ? -v : v); out = t; }
+            return true;
+        }
+        if (index == pKeyDecay) {
+            int v = (int)std::lround(plain);
+            if (v == 0) out = "NONE";
+            else { std::snprintf(t, sizeof t, "%d ms", (int)(brk_key_decay_ms((uint32_t)v) + 0.5f)); out = t; }
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ lifecycle --
+    void prepare(double, int) override
+    {
+        if (!owner_ || engineReady_) return;
+        dub_.assign(kDubLen * 2u, 0);
+        rumble_.assign(4096, 0);
+        ovlLine_.assign(2u * OVL_LINE, 0);
+        kick_rumble_buf(rumble_.data(), 4096u);
+        brk_init();
+        brk_fx_init();
+        brk_fx_delay_buffer(dub_.data(), kDubLen);
+        kick_init();
+        perc_init();
+        ovl_init(ovlLine_.data());
+        for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
+            brk_mbc_t m;
+            brk_mbc_defaults(&m);
+            brk_fx_set_mbc((uint32_t)k, &m);
+        }
+        for (int k = 0; k < (int)BRK_KFX_SLOTS; ++k) {   // the kick's own two slots: empty
+            brk_fxslot_t s;
+            brk_fx_slot_defaults(&s, FXT_EMPTY);
+            s.on = 0u;
+            brk_fx_set_kick_slot((uint32_t)k, &s);
+            brk_fxx_t x;
+            brk_fxx_defaults(&x, FXT_EMPTY);
+            brk_fx_set_fxx(BRK_FX_SLOTS + (uint32_t)k, &x);
+        }
+        static const float FLAT[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+        brk_fx_set_kick_eq(FLAT);
+        curBreak_ = -1;
+        engineReady_ = true;
+        dirty_.store(true);
+    }
+
+    void reset() override
+    {
+        if (!engineReady_) return;
+        brk_play(0);
+        playing_ = false;
+        held_ = 0u;
+        kill_ = false;
+        dirty_.store(true);
+    }
+
+    void saveExtraState(std::vector<uint8_t>& out) override
+    {
+        out.assign(undo_, undo_ + sizeof undo_);   // the lane before the last take or clear (Undo Lane)
+        out.push_back(undoOk_ ? 1u : 0u);
+    }
+    void loadExtraState(const uint8_t* d, size_t n) override
+    {
+        if (n == sizeof undo_ + 1u) {
+            std::memcpy(undo_, d, sizeof undo_);
+            undoOk_ = d[sizeof undo_] != 0u;
+        }
+    }
+
+    // ------------------------------------------------------------------ the bank --
+    void loadBank()
+    {
+        std::vector<uint8_t> f;
+        if (!mpc::readFile(mpc::contentPath("breaks.bank"), f) || f.size() < sizeof(bank_header_t)) return;
+        bank_header_t h;
+        std::memcpy(&h, f.data(), sizeof h);
+        if (h.magic != BANK_MAGIC || h.nslots == 0u || sizeof h + (size_t)h.nslots * sizeof(bank_slot_t) > f.size()) return;
+        for (uint32_t i = 0; i < h.nslots && i < 64u; ++i) {
+            bank_slot_t s;
+            std::memcpy(&s, f.data() + sizeof h + i * sizeof(bank_slot_t), sizeof s);
+            bool pcm16 = (s.rsv & 1u) != 0u;
+            if (!pcm16 || !s.len || !s.nslices || s.nslices > BANK_SLICES || s.slice[s.nslices] != s.len ||
+                (size_t)s.data_off + (size_t)s.len * 2u > f.size())
+                continue;                         // (only the VST's 16-bit banks: prep_breaks.py --pcm16)
+            Break b;
+            b.pcm.resize(s.len);
+            std::memcpy(b.pcm.data(), f.data() + s.data_off, (size_t)s.len * 2u);
+            b.b.len = s.len;
+            b.b.rate = s.rate;
+            b.b.bpm_x100 = s.bpm_x100;
+            b.b.bars = s.bars;
+            b.b.nslices = s.nslices;
+            for (uint32_t k = 0; k <= s.nslices; ++k) b.b.slice[k] = s.slice[k];
+            b.b.split = 0u;
+            std::memcpy(b.b.name, s.name, 12);
+            b.b.name[12] = '\0';
+            for (int k = 11; k >= 0 && (b.b.name[k] == ' ' || b.b.name[k] == '\0'); --k) b.b.name[k] = '\0';
+            breaks_.push_back(std::move(b));
+        }
+        for (Break& b : breaks_) {                // (the pointers once the vector stops moving)
+            b.b.pcm = b.pcm.data();
+            brk_auto_roles(&b.b);                 // its Slice Map (kick, snare, hat), for CHAOS
+        }
+    }
+
+    void captureKickPresets()
+    {
+        for (int i = 0; i < (int)KICK_PRESETS_ON; ++i) {
+            kick_t k;
+            kick_defaults(&k);
+            kick_preset(&k, KICK_PRESET_ORD[i]);
+            kickPresets_.push_back(k);
+        }
+    }
+
+    // ------------------------------------------------------------------ settings -> engine (audio thread) --
+    float g01(int i) const { return get(i) * 0.01f; }
+
+    void applyAll()
+    {
+        int nb = (int)breaks_.size();
+        int want = nb ? clampi(getInt(pBreak), 0, nb - 1) : -1;
+        if (want != curBreak_ && want >= 0) {
+            if (curBreak_ < 0 || !playing_) brk_set_break(&breaks_[(size_t)want].b);
+            else brk_swap_break(&breaks_[(size_t)want].b);   // (playing: at the next step)
+            curBreak_ = want;
+        }
+        sound_ = clampi(getInt(pSound), 0, 2);
+        brk_pitch((float)getInt(pPitch));
+        brk_pitch_mode(getInt(pPMode) == 0, 30.0f);
+        brk_half_master(1);
+        brk_vinyl(1);
+        brk_gate(g01(pGate));
+        brk_swing(g01(pSwing));
+        brk_snap(SNAP_SL[clampi(getInt(pSnap), 0, 6)]);
+        brk_half_time(getBool(pHalf) ? 1 : 0);
+        brk_gen_t g;
+        g.complexity = g01(pCplx);
+        g.anchor = g01(pAnchor);
+        g.roll = g01(pRoll);
+        g.fill = g01(pFill);
+        g.phrase_bars = PHRASE_N[clampi(getInt(pPhrase), 0, 4)];
+        brk_gen(&g);
+        brk_chaos((uint32_t)getInt(pChAmt) | MATH_N[clampi(getInt(pChMath), 0, 5)] << 8 |
+                  (uint32_t)getInt(pChRolls) << 16 | (uint32_t)getInt(pChSeed) << 24);
+        brk_keyset_t ks;
+        brk_keyset_defaults(&ks);
+        ks.len = (uint8_t)clampi(getInt(pKeyLen), 0, (int)BRK_KEY_LENS - 1);
+        ks.pitch = (int8_t)getInt(pKeyPitch);
+        ks.mode = (uint8_t)clampi(getInt(pKeyMode), 0, BRK_KEY_MODES - 1);
+        ks.start = (uint8_t)(clampi(getInt(pKeyDecay), 0, 15) << 4);
+        for (uint32_t k = 0; k < BRK_KEYS; ++k) brk_keyset(k, &ks);
+        brk_padset_t pd;
+        brk_padset_defaults(&pd);
+        for (int i = 0; i < 3; ++i) pd.roll_div[i] = (uint8_t)clampi(getInt(pRollDiv[i]), 0, (int)BRK_ROLL_DIVS - 1);
+        pd.roll_level = (uint8_t)getInt(pRollLvl);
+        pd.roll_decay = g01(pRollDecay);
+        pd.rev_speed = get(pRevSpeed);
+        pd.frz_len = (uint8_t)clampi(getInt(pFrzLen), 0, 3);
+        pd.frz_pitch = (float)getInt(pFrzPitch);
+        pd.half_speed = get(pHalfSpeed);
+        pd.stop_beats = get(pStopBeats);
+        pd.spin_steps = get(pSpinSteps);
+        pd.gate_div = (uint8_t)clampi(getInt(pGateDiv), 0, (int)BRK_GATE_DIVS - 1);
+        pd.gate_len = g01(pGateLen);
+        pd.rnd_amount = g01(pRndAmt);
+        pd.rnd_pitch = (float)getInt(pRndPitch);
+        brk_padset(&pd);
+        brk_fx_t fx;
+        brk_fx_defaults(&fx);
+        for (int k = 0; k < (int)BRK_FX_SLOTS; ++k) {
+            int t = clampi(getInt(pFxType[k]), 0, BRK_NFXT - 1);
+            fx.slot[k].type = (uint8_t)t;
+            fx.slot[k].on = (uint8_t)(getBool(pFxOn[k]) && t != FXT_EMPTY);
+            fx.slot[k].p[0] = get(pFxA[k]);
+            fx.slot[k].p[1] = get(pFxB[k]);
+            fx.slot[k].p[2] = get(pFxC[k]);
+            fx.slot[k].mix = g01(pFxMix[k]);
+            if (t != fxxType_[k]) {               // (the slot's extras: its effect's own, when it changes)
+                brk_fxx_t x;
+                brk_fxx_defaults(&x, t);
+                brk_fx_set_fxx((uint32_t)k, &x);
+                fxxType_[k] = t;
+            }
+        }
+        fx.wet = g01(pFxWet);
+        fx.dj = g01(pDJ);
+        fx.dub_div = (uint8_t)clampi(getInt(pDubDiv), 0, (int)BRK_DUB_DIVS - 1);
+        fx.dub_fb = g01(pDubFb);
+        fx.dub_tone = g01(pDubTone);
+        fx.dub_mix = g01(pDubMix);
+        fx.flt_res = g01(pFltRes);
+        fx.flt_speed = g01(pFltSpeed);
+        brk_fx_set(&fx);
+        // the kick: its preset, the knobs over it
+        kick_t k = kickPresets_[(size_t)clampi(getInt(pKickPre), 0, (int)KICK_PRESETS_ON - 1)];
+        k.volume = g01(pKickVol);
+        k.intensity = g01(pKickInt);
+        KICK_TERROR(&k) = (uint8_t)getInt(pKickTerror);
+        KICK_TERROR2(&k) = (uint8_t)getInt(pKickTerror2);
+        k.l[KL_SUB].level = g01(pSubLvl);
+        k.l[KL_SUB].pitch = g01(pSubPitch);
+        k.l[KL_SUB].decay = g01(pSubDecay);
+        k.l[KL_SUB].tone = g01(pSubTone);
+        k.l[KL_PUNCH].level = g01(pPunchLvl);
+        k.l[KL_PUNCH].pitch = g01(pPunchPitch);
+        k.l[KL_PUNCH].decay = g01(pPunchDecay);
+        k.l[KL_GRIT].level = g01(pGritLvl);
+        k.l[KL_CLICK].level = g01(pClickLvl);
+        kick_set(&k);
+        perc_t pc;
+        perc_defaults(&pc);
+        for (int d = 0; d < 3; ++d) {
+            perc_preset(&pc.v[d], (uint32_t)d, (uint32_t)clampi(getInt(pPercPre[d]), 0, (int)PERC_PRESETS - 1));
+            pc.v[d].level = g01(pPercLvl[d]);
+            pc.v[d].tune = g01(pPercTune[d]);
+            pc.v[d].decay = g01(pPercDecay[d]);
+            pc.v[d].tone = g01(pPercTone[d]);
+        }
+        pc.volume = g01(pPercVol);
+        perc_set(&pc);
+        for (int d = 0; d < 4; ++d) {
+            uint32_t m = 0u;
+            for (int s = 0; s < 16; ++s) m |= (uint32_t)getBool(pSeq[d][s]) << s;
+            seq_[d] = (uint16_t)m;
+        }
+        pushLane();
+    }
+
+    void pushLane()
+    {
+        for (int s = 0; s < kLaneSteps; ++s) {
+            lane_[s] = (uint8_t)clampi(getInt(pLaneFx[s]), 0, KGC_N - 1);   // (amount bits 0: the live amount)
+            cnd_[s] = (uint8_t)(clampi(getInt(pLaneCond[s]), 0, KGQ_N - 1) | clampi(getInt(pLaneChance[s]), 0, 15) << 4);
+        }
+        int bank = clampi(getInt(pBank), 0, (int)KGC_BANKS - 1);
+        uint32_t live = 0u;
+        for (int i = 0; i < 16; ++i)
+            if (held_ >> i & 1u) live = (uint32_t)(bank * 16 + i + 1);   // (the highest held wins, as the keys)
+        if (lastHeld_ >= 0 && (held_ >> lastHeld_ & 1u)) live = (uint32_t)(bank * 16 + lastHeld_ + 1);
+        live |= (uint32_t)getInt(pKgAmt) << 8;
+        brk_kg(live, lane_, getBool(pLaneOn) ? (uint32_t)kLaneSteps : 0u);
+        brk_kg_cond(cnd_, (uint32_t)getInt(pDensity));
+    }
+
+    void laneCommand(int c)
+    {
+        uint8_t now[48];
+        for (int s = 0; s < kLaneSteps; ++s) {
+            now[s] = (uint8_t)getInt(pLaneFx[s]);
+            now[16 + s] = (uint8_t)getInt(pLaneCond[s]);
+            now[32 + s] = (uint8_t)getInt(pLaneChance[s]);
+        }
+        if (c == 2 && !undoOk_) return;
+        uint8_t next[48];
+        if (c == 1) std::memset(next, 0, sizeof next);
+        else if (c == 2) std::memcpy(next, undo_, sizeof next);
+        else {                                    // RANDOM: a few of the bank's effects on the lane
+            int bank = clampi(getInt(pBank), 0, (int)KGC_BANKS - 1);
+            std::memset(next, 0, sizeof next);
+            for (int s = 0; s < kLaneSteps; ++s) {
+                rnd_ = rnd_ * 1664525u + 1013904223u;
+                if ((rnd_ >> 24) % 3u == 0u) {
+                    next[s] = (uint8_t)(bank * 16 + 1 + (int)((rnd_ >> 8) % 16u));
+                    next[16 + s] = (uint8_t)((rnd_ >> 4) % 4u == 0u ? KGQ_1_2 : KGQ_ALWAYS);
+                }
+            }
+        }
+        std::memcpy(undo_, now, sizeof undo_);
+        undoOk_ = true;
+        for (int s = 0; s < kLaneSteps; ++s) {
+            set(pLaneFx[s], next[s]);
+            set(pLaneCond[s], next[16 + s]);
+            set(pLaneChance[s], next[32 + s]);
+        }
+    }
+
+    // ------------------------------------------------------------------ MIDI --
+    void note(int n, bool on)
+    {
+        if (n >= NOTE_GLITCH && n < NOTE_GLITCH + 16) {
+            int i = n - NOTE_GLITCH;
+            if (on) { held_ |= 1u << i; lastHeld_ = i; }
+            else held_ &= ~(1u << i);
+            laneDirty_ = true;
+        } else if (n >= NOTE_SLICE_A && n < NOTE_SLICE_A + 16) {
+            brk_key(n - NOTE_SLICE_A, on ? 1 : 0);
+        } else if (n >= NOTE_SLICE_B && n < NOTE_SLICE_B + 16) {
+            brk_key(16 + n - NOTE_SLICE_B, on ? 1 : 0);
+        } else if (n >= NOTE_PAD && n < NOTE_PAD + BRK_NPADS) {
+            brk_pad(n - NOTE_PAD, on ? 1 : 0);
+        } else if (n == NOTE_KILL) {
+            kill_ = on;
+            brk_mute(on ? 1 : 0);
+        }
+    }
+
+    // ------------------------------------------------------------------ the render --
+    void process(mpc::ProcessContext& ctx) override
+    {
+        float* outL = ctx.outputs[0];
+        float* outR = ctx.numOutputs > 1 ? ctx.outputs[1] : ctx.outputs[0];
+        int n = ctx.numFrames;
+        if (!owner_ || !engineReady_ || breaks_.empty()) {
+            std::fill(outL, outL + n, 0.0f);
+            std::fill(outR, outR + n, 0.0f);
+            return;
+        }
+        int lc = laneCmd_.exchange(0, std::memory_order_acq_rel);
+        if (lc) {
+            laneCommand(lc);
+            set(pLaneClear, 0.0f);
+            set(pLaneUndo, 0.0f);
+            set(pLaneRnd, 0.0f);
+        }
+        if (dirty_.exchange(false, std::memory_order_acq_rel)) applyAll();
+
+        // the MPC's transport: its tempo always; playing, the break follows its song position
+        const mpc::Transport& t = ctx.transport;
+        float bpm = t.tempoValid ? (float)t.bpm : brk_get_tempo();
+        bpm = bpm < 40.0f ? 40.0f : bpm > 300.0f ? 300.0f : bpm;
+        brk_tempo(bpm);
+        brk_fx_tempo(bpm);
+        bool play = t.valid && t.playing;
+        recNow_ = t.valid && t.recording;
+        if (play && !playing_) {
+            brk_reset();
+            brk_play(1);
+        } else if (!play && playing_) {
+            brk_play(0);
+        }
+        playing_ = play;
+        float sp16 = 44100.0f * 15.0f / bpm;
+        if (play && t.ppqValid) {
+            double q = t.ppqPos * 4.0;
+            if (q < 0.0) q = 0.0;
+            double whole = std::floor(q);
+            brk_sync((uint32_t)whole, (float)((q - whole) * sp16));
+        }
+
+        int ev = 0, done = 0;
+        float master = std::exp2(get(pMaster) * 0.16610f);
+        while (done < n) {
+            int m = std::min(kBlock, n - done);
+            // the notes due by this block's start (the pads, the keys: at once; the drums: at their sample)
+            uint16_t ka[16], pa[16];
+            uint8_t who[16];
+            uint32_t nk = 0u, np = 0u;
+            while (ev < ctx.numMidiEvents && ctx.midi[ev].sampleOffset < done + m) {
+                const mpc::MidiEvent& e = ctx.midi[ev++];
+                int at = std::max(0, e.sampleOffset - done);
+                if (e.isAllNotesOff()) {
+                    held_ = 0u;
+                    laneDirty_ = true;
+                    for (int p = 0; p < BRK_NPADS; ++p) brk_pad(p, 0);
+                    continue;
+                }
+                if (!e.isNoteOn() && !e.isNoteOff()) continue;
+                bool on = e.isNoteOn();
+                int nn = e.note();
+                if (on && nn == NOTE_KICK && nk < 16u) ka[nk++] = (uint16_t)at;
+                else if (on && nn >= NOTE_SNARE && nn <= NOTE_CLAP && np < 16u) {
+                    pa[np] = (uint16_t)at;
+                    who[np++] = (uint8_t)(1u << (nn - NOTE_SNARE));
+                } else
+                    note(nn, on);
+            }
+            if (laneDirty_) {
+                laneDirty_ = false;
+                pushLane();
+            }
+            renderBlock(outL + done, outR + done, (uint32_t)m, ka, nk, pa, who, np, master, sp16);
+            done += m;
+        }
+    }
+
+    void renderBlock(float* L, float* R, uint32_t m, uint16_t* ka, uint32_t nk, uint16_t* pa, uint8_t* who, uint32_t np,
+                     float master, float sp16)
+    {
+        float mono[kBlock], echo[kBlock], verb[kBlock], kick[kBlock], perc[kBlock];
+        brk_status_t st;
+        brk_sends(echo, verb);
+        brk_render(mono, m);
+        brk_status(&st);
+        {                                          // the break's level, eased (no zipper), on the break and its throws
+            float want = (float)getInt(pBrkLvl) * (sound_ ? 0.01f : 0.01585f);
+            for (uint32_t i = 0; i < m; ++i) {
+                brkLvl_ += (want - brkLvl_) * 0.002f;
+                mono[i] *= brkLvl_;
+                echo[i] *= brkLvl_;
+                verb[i] *= brkLvl_;
+            }
+        }
+        recordLane(st);
+        {                                          // the drums' steps: on the break's 16ths, the SEQ's bits
+            uint16_t off[8];
+            uint8_t idx[8];
+            uint32_t ne = brk_step_events(off, idx, 8u);
+            bool seqOn = getBool(pSeqOn);
+            for (uint32_t k = 0; k < ne && seqOn; ++k) {
+                uint32_t s = idx[k] & 15u, w = 0u;
+                if ((seq_[0] >> s & 1u) && nk < 16u) ka[nk++] = off[k];
+                for (int d = 1; d < 4; ++d) w |= (uint32_t)(seq_[d] >> s & 1u) << (d - 1);
+                if (w && np < 16u) {
+                    pa[np] = off[k];
+                    who[np++] = (uint8_t)w;
+                }
+            }
+            sortHits(ka, nullptr, nk);
+            sortHits(pa, who, np);
+            float kpm[16];
+            for (uint32_t i = 0; i < 16u; ++i) kpm[i] = 1.0f;
+            kick_speed(nullptr);
+            perc_speed(nullptr);
+            kick_pitches(kpm);
+            kick_set_beat(sp16 * 4.0f);
+            kick_render(kick, m, ka, nk);
+            brk_fx_kick_eq(kick, m);
+            brk_fx_kick(kick, m);
+            perc_render(perc, m, pa, who, np);
+            int duck = getInt(pDuck);
+            if (duck) {                            // the break pushed down at each kick (app.c DUCK)
+                float depth = (float)duck * 0.01f;
+                float da = 1.0f / (1.0f + 0.3f * 44.1f), dr = 1.0f - 1.0f / ((float)getInt(pDuckRel) * 44.1f);
+                uint32_t j = 0u;
+                for (uint32_t i = 0; i < m; ++i) {
+                    while (j < nk && ka[j] <= i) { duckT_ = 1.0f; ++j; }
+                    duckE_ += (duckT_ - duckE_) * da;
+                    duckT_ *= dr;
+                    float g = 1.0f - depth * duckE_;
+                    mono[i] *= g;
+                    echo[i] *= g;
+                    verb[i] *= g;
+                }
+            }
+            brk_fx_drum_type((uint32_t)clampi(getInt(pDrumFltType), 0, BRK_DFTS - 1));
+            brk_fx_drums_dj(kick, perc, m, g01(pDrumFlt));
+            for (uint32_t i = 0; i < m; ++i) kick[i] += perc[i];
+        }
+        float l[kBlock], r[kBlock];
+        bool chain = getInt(pDrumsChain) == 1;
+        brk_fx_limit_off(sound_ == 2 ? 1u : 0u);
+        brk_fx_late_limit(0u);
+        brk_fx_process(mono, chain ? kick : nullptr, echo, verb, chain ? nullptr : kick, l, r, m, st.pads);
+        {                                          // DESTROY's RING MOD, FUZZ and FILTER CHAOS: the ARP's sounds
+            int32_t now = brk_kg_now();
+            uint32_t ov = !st.playing ? 0u : now == KGD_RING ? 1u << OV_RING : now == KGD_FUZZ ? 1u << OV_DIST
+                                           : now == KGD_FILTER ? 1u << OV_RADIO : 0u;
+            if (ov != ovlOn_) {
+                static const uint8_t AMT[16] = {70, 70, 100, 70, 100, 70, 100, 100, 100, 100, 100, 70, 100, 100, 100, 100};
+                ovl_set(ov, AMT, 2u, 2u);
+                ovlOn_ = ov;
+            }
+            float spb = sp16 * 4.0f;
+            if (st.playing)
+                beat_ = (float)(st.bar % 64u) * 4.0f + ((float)(st.bar16 < 0 ? 0 : st.bar16) + st.phase) * 0.25f;
+            ovl_process(l, r, m, beat_, spb, 0xFFFFu);
+            if (!st.playing) {
+                beat_ += (float)m / spb;
+                if (beat_ >= 256.0f) beat_ -= 256.0f;
+            }
+        }
+        for (uint32_t i = 0; i < m; ++i) {        // the last guard: app.c's look-ahead limiter, then MASTER
+            float a = std::fabs(l[i]) > std::fabs(r[i]) ? std::fabs(l[i]) : std::fabs(r[i]);
+            if (a > limEnv_) limEnv_ = a;
+            else limEnv_ += (a - limEnv_) * 0.00015f;
+            float tgt = limEnv_ > 0.95f ? 0.95f / limEnv_ : 1.0f;
+            limG_ += (tgt - limG_) * (tgt < limG_ ? 0.078f : 0.0003f);
+            float dl = limL_[limW_], dr = limR_[limW_];
+            limL_[limW_] = l[i];
+            limR_[limW_] = r[i];
+            limW_ = (limW_ + 1) % kLimLA;
+            L[i] = softLim(dl * limG_) * master;
+            R[i] = softLim(dr * limG_) * master;
+        }
+    }
+
+    static void sortHits(uint16_t* at, uint8_t* who, uint32_t n)
+    {
+        for (uint32_t a = 1; a < n; ++a)
+            for (uint32_t b = a; b > 0u && at[b - 1u] > at[b]; --b) {
+                std::swap(at[b], at[b - 1u]);
+                if (who) std::swap(who[b], who[b - 1u]);
+            }
+    }
+
+    // GLITCH REC: the MPC recording and an effect held, each step it plays goes into the lane (its knob too)
+    void recordLane(const brk_status_t& st)
+    {
+        if (!getBool(pGlitchRec) || !held_ || !st.playing || st.step < 0 || !recording_()) {
+            recStep_ = -1;
+            return;
+        }
+        if (st.step == recStep_) return;
+        if (recStep_ < 0) {                       // a take begins: the lane before it, for Undo Lane
+            for (int s = 0; s < kLaneSteps; ++s) {
+                undo_[s] = (uint8_t)getInt(pLaneFx[s]);
+                undo_[16 + s] = (uint8_t)getInt(pLaneCond[s]);
+                undo_[32 + s] = (uint8_t)getInt(pLaneChance[s]);
+            }
+            undoOk_ = true;
+        }
+        recStep_ = st.step;
+        int bank = clampi(getInt(pBank), 0, (int)KGC_BANKS - 1), e = 0;
+        for (int i = 0; i < 16; ++i)
+            if (held_ >> i & 1u) e = bank * 16 + i + 1;
+        if (lastHeld_ >= 0 && (held_ >> lastHeld_ & 1u)) e = bank * 16 + lastHeld_ + 1;
+        int s = (int)((uint32_t)st.bar16 & 15u);
+        if (st.bar16 < 0) return;
+        set(pLaneFx[s], (float)e);
+        lane_[s] = (uint8_t)e;
+    }
+    bool recording_() const { return recNow_; }
+
+private:
+    bool owner_ = false, engineReady_ = false, playing_ = false, kill_ = false, laneDirty_ = true, recNow_ = false;
+    std::atomic<bool> dirty_{true};
+    std::atomic<int> laneCmd_{0};
+    std::vector<Break> breaks_;
+    std::vector<kick_t> kickPresets_;
+    std::vector<int16_t> dub_, rumble_, ovlLine_;
+    int curBreak_ = -1, sound_ = 0, kickPreSeen_ = 0, percPreSeen_[3] = {0, 0, 0}, fxTypeSeen_[BRK_FX_SLOTS] = {},
+        fxxType_[BRK_FX_SLOTS] = {-1, -1, -1, -1}, lastHeld_ = -1;
+    int32_t recStep_ = -1;
+    uint32_t held_ = 0u, ovlOn_ = 0u, rnd_ = 0x2545F491u;
+    uint16_t seq_[4] = {0, 0, 0, 0};
+    uint8_t lane_[64] = {}, cnd_[64] = {}, undo_[48] = {};
+    bool undoOk_ = false;
+    float brkLvl_ = 1.0f, duckT_ = 0.0f, duckE_ = 0.0f, beat_ = 0.0f, limEnv_ = 0.0f, limG_ = 1.0f;
+    float limL_[kLimLA] = {}, limR_[kLimLA] = {};
+    int limW_ = 0;
+
+public:
+    void setRecording(bool r) { recNow_ = r; }
+};
+
+MPC_PLUGIN_ENTRY(KGlitch)

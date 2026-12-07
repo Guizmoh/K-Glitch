@@ -1,0 +1,43 @@
+K-GLITCH pour MPC (VST2, MPC standalone, MPC OS 3.10.1 ou plus récent)
+=====================================================================
+
+INSTALLATION
+1. Dézipper. Copier le dossier "OMNIPOTARD - VST - K-GLITCH" (tel quel, sans le renommer)
+   dans un dossier "VST2 Plugins" à la racine d'une carte SD ou d'une clé USB (le créer s'il n'existe pas).
+2. Mettre le support dans la MPC, puis Menu > Preferences > Plugins : activer les plugins VST
+   et faire un nouveau scan (ou redémarrer la MPC).
+3. Nouvelle piste Plugin > OMNIPOTARD > K-GLITCH.
+4. Lancer la lecture de la MPC : le break suit son tempo et ses mesures.
+
+LES PADS (n'importe quel canal MIDI de la piste)
+  Banque A : les 16 GLITCH de la banque choisie (CHOP / DESTROY / BEAT), tenus.
+  Banque B : les slices 1 à 16 du break.
+  Banque C : 1-11 les pads (ROLL 1/8, 1/16, 1/32, REVERSE, FREEZE, HALF, VINYL, GATE, RANDOM, FILTER, DUB),
+             12-15 KICK, SNARE, HAT, CLAP, 16 KILL (le break coupé tant que tenu).
+  Banque D : les slices 17 à 32.
+
+L'ÉCRAN
+  Touches F1 à F8 : MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ, PADS.
+  Rappuyer sur la même touche F : la sous-page suivante (ex. GLITCH : LIVE, STEPS, COND, CHANCE).
+  Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
+  GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
+
+À SAVOIR
+  - Une seule instance de K-GLITCH à la fois (la seconde affiche 2ND INSTANCE et reste muette).
+  - Le moteur tourne à 44,1 kHz, comme la MPC.
+
+---------------------------------------------------------------------
+K-GLITCH for MPC (VST2, MPC standalone, MPC OS 3.10.1 or newer)
+
+INSTALL
+1. Unzip. Copy the folder "OMNIPOTARD - VST - K-GLITCH" (as is, never renamed) into a "VST2 Plugins"
+   folder at the root of an SD card or USB drive (create it if needed).
+2. Put the drive in the MPC, then Menu > Preferences > Plugins: enable VST plugins and rescan
+   (or restart the MPC).
+3. New Plugin track > OMNIPOTARD > K-GLITCH. Press play: the break follows the MPC's tempo and bars.
+
+PADS: bank A the 16 GLITCH effects (held); B slices 1-16; C 1-11 performance pads, 12-15 kick snare hat clap,
+16 KILL; D slices 17-32. Screen: F1-F8 the pages, the same F key again the next sub-page; the Q-Links follow the
+page shown. One K-GLITCH at a time.
+
+Licence MPL-2.0 (K-GLITCH), MIT (the MPC Plugin SDK framework). https://github.com/Guizmoh/K-Glitch

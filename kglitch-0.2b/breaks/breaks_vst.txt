@@ -1,0 +1,18 @@
+# K-GLITCH VST (MPC plugin): the breaks of its bank, built by vst/build_vst.sh into Content/breaks.bank
+# (tools/prep_breaks.py --list breaks/breaks_vst.txt --pcm16 --rate 44100: 16-bit PCM at 44.1 kHz, no ADPCM).
+# Same columns as breaks.txt: in file bpm bars of name. The firmware's nine built-in breaks, then the cw/ library's.
+#
+# in  file                                        bpm     bars  of  name
+*=  cw/cw_amen10_135.wav                        135     2     2   AMEN10 135
+*=  cw/cw_amen13_173.wav                        173     2     4   AMEN13 173
+*=  cw/gs_blu_174.wav                          174     1     2   BLU06 174
+*=  cw/gs_blu_174_03.wav                       174     1     2   BLU03 174
+*=  cw/gs_blu_174_05.wav                       174     1     2   BLU05 174
+*=  cw/gs_blu_174_07.wav                       174     1     2   BLU07 174
+*=  cw/beat_down_172.wav                       172     1     2   BEATDN 172
+*=  cw/again_172.wav                           172     1     2   AGAIN 172
+*=  cw/drumminbasic_176.wav                    176     2     2   BASIC 176
+*=  cw/cw_amen05_158.wav                        158     2     4   AMEN05 158
+*=  cw/cw_amen06_169.wav                        169     2     2   AMEN06 169
+*=  cw/cw_amen19_172.wav                        172     2     4   AMEN19 172
+*=  cw/cw_amen20_164.wav                        164     2     2   AMEN20 164
