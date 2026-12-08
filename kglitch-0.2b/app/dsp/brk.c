@@ -30,8 +30,8 @@ static volatile float p_grain = 1323.0f; /* its grains, samples (30 ms) */
 static brk_gen_t p_gen;
 static brk_padset_t p_ps;                /* the pads' settings (brk_padset) */
 static brk_step_t pat[BRK_MAX_STEPS];
-static volatile uint32_t p_keys[BRK_KEYS];   /* the white keys' settings, a brk_keyset_t a word */
-static volatile uint32_t p_slx[BRK_KEYS];    /* each slice's effect, a brk_slicefx_t a word */
+static volatile uint32_t p_keys[BRK_SLICE_SET];   /* the white keys' settings, a brk_keyset_t a word */
+static volatile uint32_t p_slx[BRK_SLICE_SET];    /* each slice's effect, a brk_slicefx_t a word */
 typedef union { uint32_t w; brk_slicefx_t f; } slxword_t;
 const char *const BRK_SLX_NAME[BRK_SLX] = {"OFF", "LO-PASS", "HI-PASS", "CRUNCH", "DRIVE", "RING MOD", "ECHO", "VERB"};
 static float *send_echo, *send_verb;     /* the render's throws (brk_sends) */
@@ -178,7 +178,7 @@ static void voice_fx(voice_t *n, const brk_break_t *b, int32_t s)
     slxword_t u;
     float a, t;
     (void)b;
-    u.w = (s >= 0 && (uint32_t)s < BRK_KEYS) ? p_slx[s] : 0x64000000u;   /* (off, level 100) */
+    u.w = (s >= 0 && (uint32_t)s < BRK_SLICE_SET) ? p_slx[s] : 0x64000000u;   /* (off, level 100) */
     a = (float)(u.f.amount > 100u ? 100u : u.f.amount) * 0.01f;
     t = (float)(u.f.tone > 100u ? 100u : u.f.tone) * 0.01f;
     n->fxt = u.f.type < BRK_SLX ? u.f.type : SLX_OFF;
@@ -316,7 +316,7 @@ static void trigger(const brk_break_t *b, int32_t s, int rev)
 static brk_keyset_t keyset_of(int32_t s)
 {
     keyword_t u;
-    u.w = (s >= 0 && (uint32_t)s < BRK_KEYS) ? p_keys[s] : 0x00000003u;   /* (the defaults: one slice, LOOP) */
+    u.w = (s >= 0 && (uint32_t)s < BRK_SLICE_SET) ? p_keys[s] : 0x00000003u;   /* (the defaults: one slice, LOOP) */
     if (u.k.len >= BRK_KEY_LENS)
         u.k.len = 3u;
     if (u.k.mode >= BRK_KEY_MODES)
@@ -1475,10 +1475,10 @@ BRK_COLD void brk_init(void)
         uint32_t k;
         brk_keyset_defaults(&d);
         brk_slicefx_t f;
-        for (k = 0; k < BRK_KEYS; k++)
+        for (k = 0; k < BRK_SLICE_SET; k++)
             brk_keyset(k, &d);
         brk_slicefx_defaults(&f);
-        for (k = 0; k < BRK_KEYS; k++)
+        for (k = 0; k < BRK_SLICE_SET; k++)
             brk_slicefx(k, &f);
     }
     q_r = q_w;
@@ -1524,7 +1524,7 @@ BRK_COLD void brk_slicefx_defaults(brk_slicefx_t *f)
 BRK_COLD void brk_slicefx(uint32_t slice, const brk_slicefx_t *f)
 {
     slxword_t u;
-    if (slice >= BRK_KEYS)
+    if (slice >= BRK_SLICE_SET)
         return;
     u.f = *f;
     p_slx[slice] = u.w;                  /* one word */
@@ -1547,7 +1547,7 @@ BRK_COLD void brk_keyset_defaults(brk_keyset_t *k)
 BRK_COLD void brk_keyset(uint32_t key, const brk_keyset_t *k)
 {
     keyword_t u;
-    if (key >= BRK_KEYS)
+    if (key >= BRK_SLICE_SET)
         return;
     u.k = *k;
     p_keys[key] = u.w;                   /* one word: the render never sees half of it */

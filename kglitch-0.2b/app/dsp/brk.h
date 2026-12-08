@@ -84,6 +84,9 @@ extern const uint8_t BRK_ROLL_ORDER[BRK_ROLL_DIVS];   /* 3/8 1/4 3/16 1/8 3/32 1
  * starts in its slice: LENGTH slices long (1/8 .. 16 of them), from START sixteenths into the slice, at PITCH, in
  * MODE. The loop restarts every LENGTH on the tempo's grid, playing or stopped. */
 #define BRK_KEYS 16u
+#ifndef BRK_SLICE_SET                    /* how many slices have their own key settings and effect: the FM-1's 16 white */
+#define BRK_SLICE_SET BRK_KEYS           /* keys; K-GLITCH for MPC builds with 32, every slice of a 2-bar loop on a pad */
+#endif
 #define BRK_KEY_LENS 11u                 /* 1/8 1/4 1/2 1 2 4 8 16 slices, then 1.5, 3 and 0.75 (3/16, 3/8, 3/32 (0.9.30) of the bank's
                                           * 2-bar breaks, 16 slices each: the jungle chops; CHOPPAH 1.3.1's, 0.9.29: at the
                                           * end so saved lengths keep theirs; LENGTH turns through them in order, BRK_KEY_ORDER) */

@@ -17,10 +17,37 @@ LES PADS (n'importe quel canal MIDI de la piste)
   Banque D : les slices 17 à 32.
 
 L'ÉCRAN
-  Touches F1 à F8 : MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ, PADS.
-  Rappuyer sur la même touche F : la sous-page suivante (ex. GLITCH : LIVE, STEPS, COND, CHANCE).
+  Touches F1 à F8 : CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ.
+  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, ORD 1-16, ORD 17-32, STEP FX,
+  FX BANK B, FX BANK D, MAP).
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
+
+CHOPPER UNE LOOP (F1 CHOP)
+  LOOP : en haut, le tempo, les mesures et le nombre de slices de la loop ; le pas joué (STEP, en cyan) et la
+    slice jouée (SLICE, en orange). Dessous, la forme d'onde découpée (une couleur par slice, la tête de
+    lecture en blanc, la case de la slice allumée) et, à droite, le SPECTRUM (les fréquences, 40 Hz à 16 kHz).
+    USER BREAK : votre loop. SLICES : en combien de morceaux la couper (AUTO = 16 par mesure, ou 4 à 32).
+    CHOP MODE : GRID (coupes régulières) ou HITS (chaque coupe recalée sur le coup le plus proche).
+  L'ORDRE (ORD 1-16, ORD 17-32) : les 32 pas de la boucle, chacun dit quelle slice jouer :
+    --  la slice d'origine de ce pas,   REST  un silence,   1 à 32  cette slice,   1 REV à 32 REV  à l'envers.
+    ORDER ON : l'ordre joue (OFF : la loop telle quelle, l'ordre gardé). La case du pas joué s'allume.
+    ORD RANDOM : un ordre au hasard. ORD UNDO : revenir en arrière. ORD CLEAR : tout à "--".
+  JOUER EN DIRECT : les pads des banques B et D jouent les slices 1-16 et 17-32 par-dessus la boucle.
+    Un pad au-delà du nombre de slices (ex. pad 12 avec SLICES 8) ne joue rien.
+  ENREGISTRER L'ORDRE : CHOP REC
+    OFF       les pads jouent sans rien écrire ;
+    MPC REC   pendant l'enregistrement de la MPC (REC / OVERDUB), chaque pad frappé s'écrit au pas en cours ;
+    ALWAYS    dès que la MPC joue, chaque pad frappé s'écrit.
+    Une prise entière s'annule avec ORD UNDO. Le pas visé est le plus proche du moment où vous frappez.
+  UN EFFET PAR PAD : FX BANK B et FX BANK D (les potards sont rangés comme les pads)
+    Chaque slice a son effet, joué chaque fois qu'elle sonne (dans l'ordre, en direct ou dans la loop) :
+    OFF, LP SOFT, LP DARK, HP SOFT, HP THIN, CRUNCH, CRUSH, DRIVE, DRIVE +, RING LOW, RING HIGH, ECHO, ECHO +,
+    VERB, VERB +, QUIET, GHOST. La case du pad joué s'allume.
+  UN EFFET PAR PAS : STEP FX, le glitch joué à chacun des 16 pas (les mêmes que GLITCH > STEPS).
+  MAP : le plan des pads.
+  Exemple : charger sa loop (USER BREAK), SLICES 16, CHOP REC sur MPC REC, lancer l'enregistrement de la MPC
+  et jouer les pads B ; écouter ; FX BANK B : GHOST sur les slices de charleston, ECHO + sur la dernière caisse.
 
 VOS PROPRES SONS (fichiers .wav)
   Sur la carte SD ou la clé USB, à la racine (à côté du dossier "VST2 Plugins") :
@@ -29,10 +56,11 @@ VOS PROPRES SONS (fichiers .wav)
   (Ou dans le dossier du plugin : Content/User Breaks et Content/User Samples. Mais ce dossier est remplacé
   à chaque mise à jour du plugin ; K-GLITCH/ à la racine, lui, est gardé.)
   Les fichiers sont lus au chargement du plugin : après en avoir ajouté, recharger le plugin.
-  F1 MAIN, rappuyer deux fois : la page USER.
+  F2 MAIN, rappuyer deux fois : la page USER (ou F1 CHOP > LOOP pour USER BREAK).
     USER BREAK : votre break à la place de celui de la banque (OFF : retour à la banque).
-      Un break doit être une boucle propre de 1, 2 ou 4 mesures. Il est découpé sur la grille (16 slices par mesure).
-      Mettez le tempo dans le nom, par exemple "AMEN 172.wav" ; sans nombre, le tempo est déduit de la durée.
+      Une boucle propre de 1, 2 ou 4 mesures. Mettez le tempo dans le nom, par exemple "AMEN 172.wav" :
+      la loop est alors calée exactement sur ce tempo. Sans nombre, le tempo est déduit de la durée
+      (le silence numérique au début et à la fin est retiré).
       Mono ou stéréo, 16/24/32 bits, 44,1 ou 48 kHz (88,2 et 96 kHz acceptés), 30 s au plus.
     SNARE SMP, HAT SMP, CLAP SMP : votre son joue à la place de la drum synthétisée
       (S.TUNE : hauteur en demi-tons, 0 = tel qu'enregistré ; S.FADE : WHOLE = le son entier).
@@ -52,8 +80,14 @@ INSTALL
 3. New Plugin track > OMNIPOTARD > K-GLITCH. Press play: the break follows the MPC's tempo and bars.
 
 PADS: bank A the 16 GLITCH effects (held); B slices 1-16; C 1-11 performance pads, 12-15 kick snare hat clap,
-16 KILL; D slices 17-32. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at the drive's root (16 each,
-read when the plugin loads; the break's tempo in its name, "AMEN 172.wav"), picked on MAIN > USER. Screen: F1-F8 the pages, the same F key again the next sub-page; the Q-Links follow the
-page shown. One K-GLITCH at a time.
+16 KILL; D slices 17-32. Screen: F1-F8 CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ; the same F key again the
+next sub-page; the Q-Links follow the page shown.
+F1 CHOP: LOOP shows tempo, bars, slices, the step and slice playing, the sliced wave with its playhead and the
+spectrum; SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut the loop. ORD 1-32: the slice each step plays
+(-- its own, REST, 1-32, 1-32 REV), ORDER ON, ORD RANDOM / UNDO / CLEAR. CHOP REC (MPC REC: while the MPC records;
+ALWAYS: while it plays) writes the pads of banks B and D you hit into the order. FX BANK B / D: an effect for each
+pad's slice. STEP FX: the glitch on each of 16 steps. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at
+the drive's root (16 each, read when the plugin loads; the loop's tempo in its name, "AMEN 172.wav", sets its exact
+length). One K-GLITCH at a time.
 
 Licence MPL-2.0 (K-GLITCH), MIT (the MPC Plugin SDK framework). https://github.com/Guizmoh/K-Glitch

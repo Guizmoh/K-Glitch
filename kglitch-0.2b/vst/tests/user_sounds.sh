@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# K-GLITCH for MPC: the player's own breaks and samples (vst/tests/user_sounds.cpp). Run after vst/build_vst.sh native.
+# K-GLITCH for MPC: the player's own breaks and samples (vst/tests/user_sounds.cpp), then CHOP (vst/tests/chop.cpp). Run after vst/build_vst.sh native.
 set -e
 cd "$(dirname "$0")/../.."
 T=vst/build/utest
@@ -36,3 +36,6 @@ write(t + "/Content/User Samples/my snare.wav",
 PY
 c++ -std=c++17 -O1 -Ivst/sdk/framework -o vst/build/user_sounds vst/tests/user_sounds.cpp -ldl
 MPC_PLUGIN_FOLDER="$T" vst/build/user_sounds vst/build/native/kglitch.so "MY LOOP 170"
+# CHOP on the same loop (vst/tests/chop.cpp)
+c++ -std=c++17 -O1 -Ivst/sdk/framework -o vst/build/chop vst/tests/chop.cpp -ldl
+MPC_PLUGIN_FOLDER="$T" vst/build/chop vst/build/native/kglitch.so

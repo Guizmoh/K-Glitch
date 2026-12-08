@@ -44,50 +44,68 @@ def argb(c, a=255):
 # A control: "Name" (a knob: the kind follows the parameter), or (name, widget): knob, bi (centre-zero knob), menu
 # (knob whose double tap lists the choices), toggle, button (momentary), step (a SEQ pad); None: empty.
 BI = {"Snare S.Tune", "Hat S.Tune", "Clap S.Tune", "Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
-BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane"}
+BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane", "Ord Random", "Ord Undo", "Ord Clear"}
 # the player's own sounds: their names are the files found when the plugin loads, so no fixed list on the skin (the MPC
 # shows the plugin's own text; the knob runs through the 17 places)
 USER = {"User Break", "Snare Smp", "Hat Smp", "Clap Smp"}
 
 PAGES = []
+# the order's choices (the plugin's: "--" the loop's own slice, REST, a slice, a slice backwards)
+ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k for k in range(1, 33)]
+# what the plugin writes for CHOP's display, never a control
+DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step"] + ["Wave %d" % c for c in range(1, 65)] + \
+          ["Spec %d" % b for b in range(1, 17)]
+WAVE_COLS, WAVE_LV, SPEC_LV = 64, 24, 32
 
 
 def page(fk, name, sub, cols, extra=None, qdir="Column"):
     PAGES.append(dict(fk=fk, name=name, sub=sub, cols=cols, extra=extra or [], qdir=qdir))
 
 
-page(0, "MAIN", "PLAY", [["Break", "Sound", "Pitch", "Pitch Mode"], ["Gate", "Swing", "Key Snap", "Half Time"],
+# CHOP (F1): the loop as it plays; its order; the glitch lane's steps; each pad's effect; the pads' map
+page(0, "CHOP", "LOOP", [[None, None, "User Break", "Order On"], [None, None, "Slices", "Chop REC"],
+                         [None, None, "Chop Mode", "Ord Random"], [None, None, "Ord Undo", "Ord Clear"]], extra=["loopview"])
+page(0, "CHOP", "ORD 1-16", [[("Ord %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)], extra=["ordlamps:1"])
+page(0, "CHOP", "ORD 17-32", [[("Ord %d" % (r * 4 + c + 17), "menu") for r in range(4)] for c in range(4)],
+     extra=["ordlamps:17"])
+page(0, "CHOP", "STEP FX", [[("Step %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)], extra=["lanelamps"])
+# (as the pads lie: pad 1 bottom left, 13-16 the top row)
+page(0, "CHOP", "FX BANK B", [[("FX B%02d" % ((3 - r) * 4 + c + 1), "menu") for r in range(4)] for c in range(4)],
+     extra=["padlamps:0"])
+page(0, "CHOP", "FX BANK D", [[("FX D%02d" % ((3 - r) * 4 + c + 1), "menu") for r in range(4)] for c in range(4)],
+     extra=["padlamps:16"])
+page(0, "CHOP", "MAP", [["Drum Seq", "Glitch REC", "Status", "Master"], [None] * 4, [None] * 4, [None] * 4], extra=["padmap_big"])
+page(1, "MAIN", "PLAY", [["Break", "Sound", "Pitch", "Pitch Mode"], ["Gate", "Swing", "Key Snap", "Half Time"],
                          ["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"], ["DJ Filter", "FX Wet", "Break Lvl", "Master"]])
-page(0, "MAIN", "MIX", [["Kick Vol", "Drums Vol", "Duck", "Duck Rel"], ["Drums Path", "Drum Filter", "Drum Flt", "Drum Seq"],
+page(1, "MAIN", "MIX", [["Kick Vol", "Drums Vol", "Duck", "Duck Rel"], ["Drums Path", "Drum Filter", "Drum Flt", "Drum Seq"],
                         ["Break Lvl", "FX Wet", "Master", "Status"], [None, None, None, None]], extra=["padmap"])
-page(0, "MAIN", "USER", [["User Break", "Break", "Pitch", "Break Lvl"], ["Snare Smp", "Snare S.Tune", "Snare S.Fade", "Drums Vol"],
+page(1, "MAIN", "USER", [["User Break", "Break", "Pitch", "Break Lvl"], ["Snare Smp", "Snare S.Tune", "Snare S.Fade", "Drums Vol"],
                          ["Hat Smp", "Hat S.Tune", "Hat S.Fade", None], ["Clap Smp", "Clap S.Tune", "Clap S.Fade", None]],
      extra=["userhelp"])
-page(1, "GLITCH", "LIVE", [["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"],
+page(2, "GLITCH", "LIVE", [["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"],
                            ["Glitch REC", "Clear Lane", "Undo Lane", "Random Lane"], [None] * 4, [None] * 4],
      extra=["bankpads"])
-page(1, "GLITCH", "STEPS", [[("Step %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
-page(1, "GLITCH", "COND", [[("Cond %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
-page(1, "GLITCH", "CHANCE", [[("Chance %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
-page(2, "BREAK", "GEN", [["Complexity", "Anchor", "Rolls", "Fills"], ["Phrase", "Chaos", "Math", "Chaos Rolls"],
+page(2, "GLITCH", "STEPS", [[("Step %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
+page(2, "GLITCH", "COND", [[("Cond %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
+page(2, "GLITCH", "CHANCE", [[("Chance %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)])
+page(3, "BREAK", "GEN", [["Complexity", "Anchor", "Rolls", "Fills"], ["Phrase", "Chaos", "Math", "Chaos Rolls"],
                          ["Chaos Seed", "Key Length", "Key Pitch", "Key Mode"], ["Key Decay", "Break", "Half Time", "Key Snap"]])
-page(2, "BREAK", "PADS", [["Roll 1 Rate", "Roll 2 Rate", "Roll 3 Rate", "Roll Level"],
+page(3, "BREAK", "PADS", [["Roll 1 Rate", "Roll 2 Rate", "Roll 3 Rate", "Roll Level"],
                           ["Roll Decay", "Rev Speed", "Half Speed", "Random Amt"],
                           ["Freeze Len", "Freeze Pitch", "Rnd Pitch", "Gate Rate"], ["Gate Len", "Vinyl Stop", "Vinyl Spin", None]])
 for k in range(1, 5):
-    page(3, "FX", "SLOT %d" % k, [["FX%d Type" % k, "FX%d On" % k, "FX%d Mix" % k, "FX Wet"],
+    page(4, "FX", "SLOT %d" % k, [["FX%d Type" % k, "FX%d On" % k, "FX%d Mix" % k, "FX Wet"],
                                   ["FX%d A" % k, "FX%d B" % k, "FX%d C" % k, "DJ Filter"], [None] * 4, [None] * 4],
          extra=["fxhelp:%d" % k])
-page(3, "FX", "DUB / FILTER", [["Dub Time", "Dub Fdbk", "Dub Tone", "Dub Mix"], ["Filter Res", "Filter Speed", "DJ Filter", "FX Wet"],
+page(4, "FX", "DUB / FILTER", [["Dub Time", "Dub Fdbk", "Dub Tone", "Dub Mix"], ["Filter Res", "Filter Speed", "DJ Filter", "FX Wet"],
                                [None] * 4, [None] * 4], extra=["dubhelp"])
-page(4, "KICK", "KICK", [["Kick Preset", "Kick Vol", "Intensity", "Terror"], ["Terror 2", "Sub Level", "Sub Pitch", "Sub Decay"],
+page(5, "KICK", "KICK", [["Kick Preset", "Kick Vol", "Intensity", "Terror"], ["Terror 2", "Sub Level", "Sub Pitch", "Sub Decay"],
                          ["Sub Tone", "Punch Level", "Punch Pitch", "Punch Decay"], ["Grit Level", "Click Level", "Duck", "Drum Filter"]])
-page(5, "DRUMS", "DRUMS", [["Snare Preset", "Snare Level", "Snare Tune", "Snare Decay"],
+page(6, "DRUMS", "DRUMS", [["Snare Preset", "Snare Level", "Snare Tune", "Snare Decay"],
                            ["Hat Preset", "Hat Level", "Hat Tune", "Hat Decay"],
                            ["Clap Preset", "Clap Level", "Clap Tune", "Clap Decay"], ["Snare Tone", "Hat Tone", "Clap Tone", "Drums Vol"]])
 for d, letter in (("KICK", "K"), ("SNARE", "S"), ("HAT", "H"), ("CLAP", "C")):
-    page(6, "SEQ", d, [[("%s %d" % (letter, r * 4 + c + 1), "step") for r in range(4)] for c in range(4)], qdir="Column")
-page(7, "PADS", "MAP", [["Drum Seq", "Glitch REC", "Status", "Master"], [None] * 4, [None] * 4, [None] * 4], extra=["padmap_big"])
+    page(7, "SEQ", d, [[("%s %d" % (letter, r * 4 + c + 1), "step") for r in range(4)] for c in range(4)], qdir="Column")
 
 # what each FX slot's A, B and C do, by effect (brk_fx.h)
 FX_HELP = ["EMPTY: PICK AN EFFECT IN TYPE", "A CUTOFF   B RESONANCE   C LOW / BAND / HIGH", "A BITS   B RATE   C DRIVE",
@@ -346,6 +364,93 @@ def cell_png(path, w, h, col):
     down(im, (w, h)).save(path, optimize=True)
 
 
+LX0, WY, WH = 33, 106, 194             # the loop view: the slices' row and the wave, 896 px wide (64 columns of 14)
+SX0, SY, SH = 985, 84, 196              # the spectrum: 16 bars of 15 px
+
+
+def font(px, bold=True):
+    from PIL import ImageFont
+    for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans%s.ttf" % ("-Bold" if bold else ""),
+              "/usr/share/fonts/truetype/liberation/LiberationSans-%s.ttf" % ("Bold" if bold else "Regular")):
+        if Path(f).exists():
+            return ImageFont.truetype(f, px)
+    return ImageFont.load_default()
+
+
+def loop_pngs(out):
+    # the loop's panel: the slices' numbered cells, the wave's ground with its bars and beats
+    w, h = 938, 268
+    im = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    rr(d, [0, 0, w * 2 - 1, h * 2 - 1], 24, fill=(13, 19, 27, 255), outline=EDGE + (255,), width=3)
+    im = down(im, (w, h))
+    d = ImageDraw.Draw(im)
+    oy = 40                               # (the panel's top on the page; its left at 13)
+    f = font(11)
+    for k in range(32):
+        x = LX0 - 13 + 28 * k
+        d.rounded_rectangle([x + 1, 80 - oy, x + 26, 101 - oy], 4, fill=(24, 33, 45, 255), outline=EDGE + (255,))
+        d.text((x + 14, 91 - oy), str(k + 1), font=f, fill=(124, 138, 156, 255), anchor="mm")
+    x0, y0 = 20, WY - oy
+    d.rectangle([x0, y0, x0 + 896, y0 + WH], fill=(9, 13, 19, 255))
+    for c in range(0, 65, 4):
+        x = x0 + 14 * c
+        d.line([x, y0, x, y0 + WH], fill=(44, 56, 72, 255) if c % 16 == 0 else (24, 32, 44, 255), width=2 if c % 16 == 0 else 1)
+    d.line([x0, y0 + WH // 2, x0 + 896, y0 + WH // 2], fill=(32, 44, 58, 255))
+    im.save(out / "kg_loop_panel.png", optimize=True)
+    # the wave's column: 24 heights in two colours (the slices one after the other)
+    cw = 14
+    strip = Image.new("RGBA", (cw, WH * 2 * WAVE_LV), (0, 0, 0, 0))
+    d = ImageDraw.Draw(strip)
+    for colour, base in (((255, 146, 58), 0), ((107, 227, 255), WAVE_LV)):
+        for lv in range(WAVE_LV):
+            y0 = (base + lv) * WH
+            hh = max(2, int(round((lv + 1) / WAVE_LV * (WH - 8) / 2)))
+            mid = y0 + WH // 2
+            d.rectangle([2, mid - hh, cw - 3, mid + hh], fill=colour + (230,))
+            d.rectangle([2, mid - hh // 3, cw - 3, mid + hh // 3], fill=tuple(min(255, v + 60) for v in colour) + (255,))
+    strip.save(out / "kg_wave.png", optimize=True)
+    # the playhead over a column, the slice lamp lit
+    head = Image.new("RGBA", (cw, WH), (255, 255, 255, 70))
+    ImageDraw.Draw(head).rectangle([0, 0, cw - 1, WH - 1], outline=(255, 255, 255, 230), width=2)
+    head.save(out / "kg_head.png", optimize=True)
+    lamp = Image.new("RGBA", (28 * 3, 22 * 3), (0, 0, 0, 0))
+    rr(ImageDraw.Draw(lamp), [3, 0, 28 * 3 - 4, 22 * 3 - 1], 12, fill=(255, 146, 58, 150), outline=(255, 205, 150, 255), width=4)
+    down(lamp, (28, 22)).save(out / "kg_lamp.png", optimize=True)
+    # the spectrum's panel and its bars (green, then amber, red at the top)
+    w, h = 298, 268
+    im = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+    rr(ImageDraw.Draw(im), [0, 0, w * 2 - 1, h * 2 - 1], 24, fill=(13, 19, 27, 255), outline=EDGE + (255,), width=3)
+    im = down(im, (w, h))
+    d = ImageDraw.Draw(im)
+    d.text((16, 20), "SPECTRUM", font=font(18), fill=(255, 146, 58, 255), anchor="lm")
+    d.rectangle([SX0 - 973 - 4, SY - 40, SX0 - 973 + 17 * 16, SY - 40 + SH], fill=(9, 13, 19, 255))
+    for k in range(1, 4):
+        y = SY - 40 + SH * k // 4
+        d.line([SX0 - 973 - 4, y, SX0 - 973 + 17 * 16, y], fill=(24, 32, 44, 255))
+    fl = font(12, False)
+    for b, txt in ((0, "40"), (4, "160"), (8, "630"), (12, "2.5k"), (15, "16k")):
+        d.text((SX0 - 973 + 17 * b + 7, SY - 40 + SH + 14), txt, font=fl, fill=(124, 138, 156, 255), anchor="mm")
+    im.save(out / "kg_spec_panel.png", optimize=True)
+    strip = Image.new("RGBA", (15, SH * SPEC_LV), (0, 0, 0, 0))
+    d = ImageDraw.Draw(strip)
+    seg = SH // 24
+    for lv in range(SPEC_LV):
+        y0 = lv * SH
+        n = int(round(lv / (SPEC_LV - 1) * 24))
+        for k in range(n):
+            t = k / 23
+            col = (107, 227, 160) if t < 0.6 else (255, 196, 90) if t < 0.85 else (255, 90, 70)
+            yb = y0 + SH - (k + 1) * seg
+            d.rectangle([0, yb + 1, 14, yb + seg - 1], fill=col + (255,))
+    strip.save(out / "kg_spec.png", optimize=True)
+    # the ring behind a slot while its step plays
+    w, h = SLOT_W + 14, SLOT_H + 14
+    im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    rr(ImageDraw.Draw(im), [0, 0, w * SS - 1, h * SS - 1], 18 * SS, fill=CYAN + (255,))
+    down(im, (w, h)).save(out / "kg_slot_lit.png", optimize=True)
+
+
 # ------------------------------------------------------------------------------------------------ build --
 def main():
     ap = argparse.ArgumentParser()
@@ -371,6 +476,7 @@ def main():
     panel_png(out / "kg_panel2.png", 598, 559)
     panel_png(out / "kg_panel_row.png", 598, 107)
     panel_png(out / "kg_panel3.png", 918, 559)
+    loop_pngs(out)
     for name, col in (("a", AMBER), ("b", CYAN), ("c", (200, 120, 255)), ("d", (120, 230, 150))):
         cell_png(out / ("kg_cell_%s.png" % name), 140, 60, col)
 
@@ -387,6 +493,8 @@ def main():
             return "button"
         if name in USER:
             return "knob"
+        if name.startswith("Ord ") and name[4:].isdigit():
+            return "menu"
         if p["kind"] == "bool":
             return "toggle"
         if p["kind"] == "choice":
@@ -411,15 +519,19 @@ def main():
         # the page and its sub-pages, the one shown lit; how to reach the next
         subs = sub_of[pg["fk"]]
         ch.append(text_entry("page", pg["name"], "230 2 220 36", 26, TEXT, weight="Bold"))
-        x = 420
+        many = len(subs) > 5
+        x = 340 if many else 420
         for i, s in enumerate(subs):
-            w = 30 + 13 * len(s)
-            ch.append(text_entry("sub", s, "%d 2 %d 36" % (x, w), 21, AMB_T if i == si else MUTED,
+            w = 24 + 11 * len(s) if many else 30 + 13 * len(s)
+            ch.append(text_entry("sub", s, "%d 2 %d 36" % (x, w), 18 if many else 21, AMB_T if i == si else MUTED,
                                  "horizontallyCentred verticallyCentred", "Bold" if i == si else "SemiBold"))
             x += w + 6
         if len(subs) > 1:
             ch.append(text_entry("hint", "F%d AGAIN: NEXT" % (pg["fk"] + 1), "1060 2 210 36", 17, MUTED,
                                  "right verticallyCentred"))
+        for ex in pg["extra"]:
+            if ex.split(":")[0] in ("ordlamps", "lanelamps", "padlamps"):
+                ch += extra_panel(ex, pidx)
         q = {("Q-Link %d" % n): -1 for n in range(1, 17)}
         for c, col in enumerate(pg["cols"]):
             for r, ctl in enumerate(col):
@@ -434,7 +546,8 @@ def main():
                                 focus="Yes", show="Hide"))
                 q["Q-Link %d" % (13 + c - 4 * r)] = i
         for ex in pg["extra"]:
-            ch += extra_panel(ex, pidx)
+            if ex.split(":")[0] not in ("ordlamps", "lanelamps", "padlamps"):
+                ch += extra_panel(ex, pidx)
         tabs.append(o(("version", 1), ("tabName", pg["name"]), ("fnKeyIndex", pg["fk"]), ("fnKeySubIndex", si),
                       ("componentDefinition", comp([], ch, argb(BG))),
                       ("qlinkBoundsData", ["13 35 298 579", "333 35 298 579", "653 35 298 579", "973 35 298 579"])))
@@ -443,7 +556,9 @@ def main():
 
     repl = []
     for p in info["params"]:
-        if p["kind"] in ("choice", "bool") and p["choices"] and p["name"] not in USER:
+        if p["name"].startswith("Ord ") and p["name"][4:].isdigit():
+            repl.append(o(("key", "Parameter %d" % p["index"]), ("value", ORD_CHOICES)))
+        elif p["kind"] in ("choice", "bool") and p["choices"] and p["name"] not in USER and p["name"] not in DISPLAY:
             repl.append(o(("key", "Parameter %d" % p["index"]), ("value", p["choices"])))
     tui = o(("pageData", o(("version", 1),
                            ("componentDefinitions", o(("version", 2), ("importFiles", []),
@@ -461,13 +576,66 @@ def main():
            ("Screen Mode Q-Links", o(("version", 4), ("map", qmap))),
            ("Program Mode Q-Links", O(sorted(prog.items(), key=lambda kv: int(kv[0].split()[1])))))
     (out / "Q-Links.json").write_text(dump(ql) + "\n")
-    missing = [p["name"] for p in info["params"] if p["index"] not in used]
+    missing = [p["name"] for p in info["params"] if p["index"] not in used and p["name"] not in DISPLAY]
     print("skin: %d pages, %d parameters on screen, %d not shown%s" %
           (len(tabs), len(used), len(missing), (": " + ", ".join(missing)) if missing else ""))
 
 
+def strip_entry(name, img, frames, handle, rect):
+    """a film strip following a parameter, not touchable"""
+    return entry(name, "Image", o(("version", 2), ("imageType", "FilmStrip"), ("colour", "0"), ("image", img),
+                                  ("numFrames", frames), ("handleName", handle)), rect)
+
+
+def when(n, steps, param):
+    return ["IndexedEnabling/%d/%d/Parameter %d" % (n, steps, param)]
+
+
 def extra_panel(kind, pidx):
     ch = []
+    if kind == "loopview":
+        # the loop: its info and what plays now, the slices (lit: the one sounding), the wave (two colours: the slices;
+        # lit: the playhead), and the spectrum of the sound out
+        ch.append(entry("loop", "Image", image("kg_loop_panel.png"), "13 40 938 268"))
+        ch.append(entry("info", "Label", label("Value", style(22, TEXT, weight="Bold", case="Original"), "Parameter %d" %
+                                               pidx("Loop Info")), "30 44 520 32"))
+        ch.append(entry("step", "Label", label("Value", style(22, CYA_T, "right verticallyCentred", "Bold"),
+                                               "Parameter %d" % pidx("Play Step")), "560 44 170 32"))
+        ch.append(entry("slice", "Label", label("Value", style(22, AMB_T, "right verticallyCentred", "Bold"),
+                                                "Parameter %d" % pidx("Play Slice")), "740 44 190 32"))
+        ps = pidx("Play Slice")
+        for k in range(32):
+            ch.append(entry("lamp", "Image", image("kg_lamp.png"), "%d 80 28 22" % (LX0 + 28 * k), show="Show",
+                            inval=when(k + 1, 33, ps)))
+        pp = pidx("Play Pos")
+        for c in range(WAVE_COLS):
+            x = LX0 + 14 * c
+            ch.append(strip_entry("wave", "kg_wave.png", 2 * WAVE_LV, "Parameter %d" % pidx("Wave %d" % (c + 1)),
+                                  "%d %d 14 %d" % (x, WY, WH)))
+            ch.append(entry("head", "Image", image("kg_head.png"), "%d %d 14 %d" % (x, WY, WH), show="Show",
+                            inval=when(c, WAVE_COLS + 1, pp)))
+        ch.append(entry("spec", "Image", image("kg_spec_panel.png"), "973 40 298 268"))
+        for b in range(16):
+            ch.append(strip_entry("band", "kg_spec.png", SPEC_LV, "Parameter %d" % pidx("Spec %d" % (b + 1)),
+                                  "%d %d 15 %d" % (SX0 + 17 * b, SY, SH)))
+        return ch
+    if kind.split(":")[0] in ("ordlamps", "lanelamps", "padlamps"):
+        # behind each slot, a ring lit while its step plays (its pad's slice sounds)
+        name, _, base = kind.partition(":")
+        base = int(base or 1)
+        for c in range(4):
+            for r in range(4):
+                if name == "ordlamps":
+                    n, steps, par = base + r * 4 + c, 33, pidx("Play Step")
+                elif name == "lanelamps":
+                    n, steps, par = 1 + r * 4 + c, 17, pidx("Bar Step")
+                else:
+                    n, steps, par = base + (3 - r) * 4 + c + 1, 33, pidx("Play Slice")
+                ch.append(entry("lit", "Image", image("kg_slot_lit.png"), "%d %d %d %d" % (GX[c] - 7, GY[r] - 7, SLOT_W + 14,
+                                SLOT_H + 14), show="Show", inval=when(n, steps, par)))
+        if name == "ordlamps" and base == 1:
+            pass
+        return ch
     if kind.startswith("fxhelp:"):
         k = int(kind.split(":")[1])
         ti = pidx("FX%d Type" % k)
@@ -513,7 +681,7 @@ def extra_panel(kind, pidx):
         ch.append(entry("panel", "Image", image("kg_panel3.png" if big else "kg_slot.png"),
                         "%d 45 %d 559" % (x0, w) if big else "983 45 278 107"))
         if not big:
-            ch.append(text_entry("t", "PADS: SEE F8", "1000 60 250 76", 22, AMB_T, weight="Bold"))
+            ch.append(text_entry("t", "PADS: F1 > MAP", "1000 60 250 76", 22, AMB_T, weight="Bold"))
             return ch
         ch.append(text_entry("title", "THE MPC'S PADS (ANY CHANNEL)", "370 56 860 40", 28, AMB_T, weight="Bold"))
         y = 104
