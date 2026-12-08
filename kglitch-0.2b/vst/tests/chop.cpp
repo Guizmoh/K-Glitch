@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // K-GLITCH for MPC: CHOP end to end, through the native build as the MPC loads it (vst/tests/chop.sh): the order plays
 // the slices asked, SLICES cuts the loop, CHOP REC writes the pads into the order, PAD FX changes a slice, the display
-// (playhead, slice, step, wave, spectrum) follows the sound.
+// (playhead, slice, step, wave, spectrum) follows the sound, the slice editor (a touch on the wave) edits its slice.
 #include "mpc_vst2_abi.h"
 
 #include <dlfcn.h>
@@ -98,7 +98,7 @@ int main(int argc, char** argv)
     for (int i = 0; i < 32; ++i) {
         ord[i] = P(("Ord " + std::to_string(i + 1)).c_str());
         char nm[16];
-        std::snprintf(nm, sizeof nm, "FX %c%02d", i < 16 ? 'B' : 'D', i % 16 + 1);
+        std::snprintf(nm, sizeof nm, "FX %c%02d", i < 16 ? 'B' : 'C', i % 16 + 1);
         padfx[i] = P(nm);
     }
     fx->setParameter(fx, kv, 0.0f);            // the loop alone
@@ -165,10 +165,80 @@ int main(int argc, char** argv)
     // 5. PAD FX: every slice GHOST -> the loop much quieter (the RAW sound: LOAF's and CHOPPAH's limiter push it back up)
     setChoice(P("Sound"), 2, 3);
     plain = render(3.0, [] {});
-    for (int i = 0; i < 32; ++i) setChoice(padfx[i], 16, 17);
+    for (int i = 0; i < 32; ++i) setChoice(padfx[i], 16, 18);
     std::vector<float> ghost = render(3.0, [] {});
     std::printf("      loop RMS %.4f, every pad GHOST %.4f\n", rms(plain), rms(ghost));
     check(rms(ghost) < rms(plain) * 0.6, "PAD FX GHOST quiets its slices");
+
+    // 6. the slice editor: a touch on the wave opens the slice under the finger; its settings are its own
+    for (int i = 0; i < 32; ++i) setChoice(padfx[i], 0, 18);
+    int edit = P("Edit Slice"), touch = P("Wave Touch"), pre = P("Slice Preset"), sfx = P("Slice FX"), amt = P("FX Amount"),
+        lvl = P("Slice Level"), ppitch = P("Pad Pitch"), next = P("Next Slice"), prev = P("Prev Slice"),
+        all2 = P("Copy To All"), reset = P("Reset Slice"), hear = P("Hear Slice"), count = P("Slice Count");
+    plain = render(3.0, [] {});
+    check(D(count) == "32 SLICES", "Slice Count: " + D(count));
+    setChoice(touch, 11, 65);                  // column 11 of 64: slice 6 of 32
+    check(D(edit) == "SLICE 6  PAD B06", "a touch on the wave's column 11 edits " + D(edit));
+    check(D(sfx) == "OFF" && D(lvl).find("100") == 0, "the editor shows slice 6: " + D(sfx) + ", level " + D(lvl));
+    render(0.1, [] {});
+    int w11 = (int)std::lround(fx->getParameter(fx, w1 + 11) * 59.0f), w30 = (int)std::lround(fx->getParameter(fx, w1 + 30) * 59.0f);
+    check(w11 >= 40 && w30 < 40, "the wave shows slice 6 in the editor's shade (" + std::to_string(w11) + ", " +
+                                     std::to_string(w30) + ")");
+    fx->setParameter(fx, lvl, 0.2f);
+    check(D(padfx[5]) == "CUSTOM" && D(pre) == "CUSTOM", "a slice edited by hand: FX B06 " + D(padfx[5]) + ", preset " + D(pre));
+    fx->setParameter(fx, next, 1.0f);
+    render(0.05, [] {});
+    check(D(edit) == "SLICE 7  PAD B07" && D(lvl).find("100") == 0, "NEXT: " + D(edit) + ", level " + D(lvl));
+    fx->setParameter(fx, prev, 1.0f);
+    render(0.05, [] {});
+    check(D(edit) == "SLICE 6  PAD B06" && D(lvl).find("20") == 0, "PREV: " + D(edit) + ", level " + D(lvl));
+    setChoice(pre, 12, 18);                    // ECHO +
+    check(D(padfx[5]) == "ECHO +" && D(sfx) == "ECHO" && D(amt) == "SEND 100%",
+          "a preset in the editor: FX B06 " + D(padfx[5]) + ", " + D(sfx) + " " + D(amt));
+    fx->setParameter(fx, lvl, 0.15f);
+    fx->setParameter(fx, all2, 1.0f);
+    render(0.05, [] {});
+    check(D(padfx[31]) == "CUSTOM", "COPY TO ALL: FX C16 " + D(padfx[31]));
+    std::vector<float> quiet = render(3.0, [] {});
+    std::printf("      loop RMS %.4f, every slice at level 15 %.4f\n", rms(plain), rms(quiet));
+    check(rms(quiet) < rms(plain) * 0.6, "every slice's level from the editor quiets the loop");
+    // the slices' settings saved with the project
+    void* chunk = nullptr;
+    VstIntPtr sz = fx->dispatcher(fx, effGetChunk, 0, 0, &chunk, 0.0f);
+    std::vector<uint8_t> saved((uint8_t*)chunk, (uint8_t*)chunk + sz);
+    fx->setParameter(fx, reset, 1.0f);
+    render(0.05, [] {});
+    check(D(padfx[5]) == "OFF" && D(sfx) == "OFF" && D(lvl).find("100") == 0, "RESET: slice 6 " + D(padfx[5]) + ", level " + D(lvl));
+    fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)saved.size(), saved.data(), 0.0f);
+    check(D(edit) == "--", "a project loaded: the editor closed (" + D(edit) + ")");
+    setChoice(touch, 11, 65);
+    check(D(padfx[5]) == "CUSTOM" && D(sfx) == "ECHO" && D(lvl).find("15") == 0,
+          "a project loaded: slice 6 as saved (" + D(padfx[5]) + ", " + D(sfx) + ", level " + D(lvl) + ")");
+    fx->setParameter(fx, P("Key Pitch"), 17.0f / 24.0f);   // BREAK's KEY PITCH +5: every slice's pad
+    check(D(ppitch).find("5") == 0, "Key Pitch sets every slice's pad pitch (" + D(ppitch) + ")");
+    // stopped, a slice touched is heard
+    {
+        const int B = 128;
+        std::vector<float> l(B), r(B);
+        float* o[2] = {l.data(), r.data()};
+        ti = VstTimeInfo();
+        ti.sampleRate = 44100.0;
+        ti.tempo = 170.0;
+        ti.flags = kVstTempoValid;
+        fx->setParameter(fx, reset, 1.0f);       // (slice 6 as new, then every slice as it: no echo left ringing)
+        fx->processReplacing(fx, nullptr, o, B);
+        fx->setParameter(fx, all2, 1.0f);
+        double e0 = 0.0, e1 = 0.0;
+        for (int k = 0; k < 1500; ++k) fx->processReplacing(fx, nullptr, o, B);
+        for (int k = 0; k < 60; ++k) { fx->processReplacing(fx, nullptr, o, B); for (float v : l) e0 += (double)v * v; }
+        setChoice(touch, 40, 65);
+        for (int k = 0; k < 60; ++k) { fx->processReplacing(fx, nullptr, o, B); for (float v : l) e1 += (double)v * v; }
+        std::printf("      stopped: energy %.5f before, %.5f after the touch\n", e0, e1);
+        check(e1 > 10.0 * e0 + 1e-6, "stopped, the slice touched is heard (" + D(edit) + ")");
+        fx->setParameter(fx, hear, 1.0f);
+        fx->processReplacing(fx, nullptr, o, B);
+        check(fx->getParameter(fx, hear) < 0.5f, "HEAR goes back up after its press");
+    }
 
     fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.0f);
     std::printf("%s\n", fails ? "Result: FAIL" : "Result: PASS");

@@ -11,11 +11,12 @@
 // same project stays silent and says so on its MAIN page (Status).
 //
 // MIDI (any channel), on the MPC's default pad notes:
-//   bank A  37..52   the GLITCH bank's 16 effects, on while the pad is held (REC + GLITCH REC: into the lane)
+//   bank A  37..47   the performance pads (the FM-1's black keys): ROLL 1/8 ROLL 1/16 ROLL 1/32 REVERSE FREEZE HALF
+//                    VINYL GATE RANDOM FILTER DUB
+//           48..51   KICK SNARE HAT CLAP     52  KILL BREAK (the break out while held)
 //   bank B  53..68   slices 1..16 (a white key: held, it loops its slice)
-//   bank C  69..79   the performance pads: ROLL 1/8 ROLL 1/16 ROLL 1/32 REVERSE FREEZE HALF VINYL GATE RANDOM FILTER DUB
-//           80..83   KICK SNARE HAT CLAP     84  KILL BREAK (the break out while held)
-//   bank D  85..100  slices 17..32
+//   bank C  69..84   slices 17..32
+//   bank E  101..116 the GLITCH bank's 16 effects, on while the pad is held (REC + GLITCH REC: into the lane)
 //
 // CHOP (F1): the loop seen as it plays (its wave, the playhead, the slice sounding, the spectrum), cut into 4 to 32
 // slices on the grid or on its hits, played in an order of your own (32 steps: a slice, reversed or a rest), the order
@@ -56,8 +57,8 @@ constexpr uint32_t kDubLen = 176400u;             // the dub delay's line: 2 s a
 constexpr int kLaneSteps = 16;
 constexpr int kLimLA = 64;                        // the output limiter's look-ahead (app.c LIM_LA)
 
-constexpr int NOTE_GLITCH = 37, NOTE_SLICE_A = 53, NOTE_PAD = 69, NOTE_KICK = 80, NOTE_SNARE = 81, NOTE_HAT = 82,
-              NOTE_CLAP = 83, NOTE_KILL = 84, NOTE_SLICE_B = 85;
+constexpr int NOTE_PAD = 37, NOTE_KICK = 48, NOTE_SNARE = 49, NOTE_HAT = 50, NOTE_CLAP = 51, NOTE_KILL = 52,
+              NOTE_SLICE_A = 53, NOTE_SLICE_B = 69, NOTE_GLITCH = 101;   // (the player's choice: A, B and C, then E)
 
 const char* const SOUND_NAME[3] = {"LOAF", "CHOPPAH", "RAW"};
 const char* const KGQ_NAME[KGQ_N] = {"ALWAYS", "1:2", "2:2", "1:3", "2:3", "3:3", "1:4", "2:4", "3:4", "4:4",
@@ -92,7 +93,8 @@ inline float softLim(float x)                     // app.c lim_soft: over 0.95 r
 constexpr int kChops = 7;                // SLICES: AUTO (as loaded), then 4 8 12 16 24 32 over the loop
 const int CHOP_N[kChops] = {0, 4, 8, 12, 16, 24, 32};
 const char* const CHOP_NAME[kChops] = {"AUTO", "4", "8", "12", "16", "24", "32"};
-constexpr int kWaveCols = 64, kWaveLv = 24;   // the wave on CHOP: 64 columns, 24 heights (two colours: the slices)
+constexpr int kWaveCols = 64, kWaveLv = 20;   // the wave on CHOP: 64 columns, 20 heights in three shades (the slices one
+constexpr int kWaveShades = 3;                // after the other in two, the slice being edited in the third)
 constexpr int kOrdSteps = 32;            // the order: 32 steps (a 1-bar loop the first 16; 4 bars: twice round)
 constexpr int kOrdChoices = 2 + 2 * 32;  // "--" (as the loop), REST, slice 1..32, slice 1..32 reversed
 constexpr int kSpecBands = 16, kSpecLv = 32;
@@ -105,6 +107,15 @@ const uint8_t PADFX[kPadFx][4] = {{SLX_OFF, 0, 0, 100}, {SLX_LOPASS, 45, 20, 100
     {SLX_DRIVE, 50, 0, 100}, {SLX_DRIVE, 90, 0, 100}, {SLX_RING, 25, 60, 100}, {SLX_RING, 75, 70, 100},
     {SLX_ECHO, 55, 0, 100}, {SLX_ECHO, 100, 0, 100}, {SLX_VERB, 55, 0, 100}, {SLX_VERB, 100, 0, 100},
     {SLX_OFF, 0, 0, 55}, {SLX_OFF, 0, 0, 25}};
+constexpr int kPadFxCustom = kPadFx;     // the FX Bxx / Slice Preset choice after the presets: the slice's own settings
+
+// One slice's own settings (CHOP's slice editor): its effect whenever it plays, and how its pad plays it
+struct SliceSet
+{
+    uint8_t fx = SLX_OFF, amt = 0, tone = 0, lvl = 100;   // brk_slicefx_t
+    uint8_t len = 3, mode = 0, decay = 0;                // brk_keyset_t (len 3: one slice)
+    int8_t pitch = 0;
+};
 
 struct Break
 {
@@ -357,7 +368,9 @@ public:
     int pUserBrk, pPercSmp[3], pSmpTune[3], pSmpFade[3];
     int pChops, pChopMode, pOrdOn, pChopRec, pOrdRnd, pOrdUndo, pOrdClear, pOrd[kOrdSteps], pPadFx[32];
     // what CHOP shows, written by the plugin (read only, never saved as anything that matters): first..last in a row
-    int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pWave[kWaveCols], pSpec[kSpecBands];
+    int pEdit, pWaveTouch, pSlPre, pSlFx, pSlAmt, pSlTone, pSlLvl, pSlLen, pSlPitch, pSlMode, pSlDecay;
+    int pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset;
+    int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pSlCount, pWave[kWaveCols], pSpec[kSpecBands];
     int pDispFirst = -1, pDispLast = -2;
 
     void declareParams()
@@ -553,6 +566,8 @@ public:
         pOrdRnd = addParam(boolParam("ordrnd", "Ord Random", false));
         pOrdUndo = addParam(boolParam("ordundo", "Ord Undo", false));
         pOrdClear = addParam(boolParam("ordclr", "Ord Clear", false));
+        std::vector<std::string> padFxChoices = names(PADFX_NAME, kPadFx);
+        padFxChoices.push_back("CUSTOM");
         std::vector<std::string> oc{"--", "REST"};
         for (int k = 1; k <= 32; ++k) oc.push_back(std::to_string(k));
         for (int k = 1; k <= 32; ++k) oc.push_back(std::to_string(k) + " REV");
@@ -560,10 +575,30 @@ public:
             pOrd[i] = addParam(choiceParam(("ord" + std::to_string(i + 1)).c_str(), ("Ord " + std::to_string(i + 1)).c_str(),
                                            oc, 0));
         for (int i = 0; i < 32; ++i)
-        {                                         // named as the pad playing the slice: B01..B16, D01..D16
+        {                                         // named as the pad playing the slice: B01..B16, C01..C16 (ids kept)
             char nm[16];
-            std::snprintf(nm, sizeof nm, "FX %c%02d", i < 16 ? 'B' : 'D', i % 16 + 1);
-            pPadFx[i] = addParam(choiceParam(("padfx" + std::to_string(i + 1)).c_str(), nm, names(PADFX_NAME, kPadFx), 0));
+            std::snprintf(nm, sizeof nm, "FX %c%02d", i < 16 ? 'B' : 'C', i % 16 + 1);
+            pPadFx[i] = addParam(choiceParam(("padfx" + std::to_string(i + 1)).c_str(), nm, padFxChoices, 0));
+        }
+        // the slice editor: the slice touched on the wave, its settings (the plugin copies them in and out of the slice)
+        {
+            auto ui = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
+            pEdit = ui(intParam("edsl", "Edit Slice", 0, 32, 0));                  // 0: closed
+            pWaveTouch = ui(intParam("wtouch", "Wave Touch", 0, kWaveCols, 0));     // a column touched (1..64)
+            pSlPre = ui(choiceParam("slpre", "Slice Preset", padFxChoices, 0));
+            pSlFx = ui(choiceParam("slfx", "Slice FX", names(BRK_SLX_NAME, BRK_SLX), 0));
+            pSlAmt = ui(intParam("slamt", "FX Amount", 0, 100, 0));
+            pSlTone = ui(intParam("sltone", "FX Tone", 0, 100, 0));
+            pSlLvl = ui(intParam("sllvl", "Slice Level", 0, 100, 100, "%"));
+            pSlLen = ui(choiceParam("sllen", "Pad Length", keyLens, 3));
+            pSlPitch = ui(intParam("slpitch", "Pad Pitch", -12, 12, 0, "st"));
+            pSlMode = ui(choiceParam("slmode", "Pad Mode", names(BRK_KEY_MODE_NAME, BRK_KEY_MODES), 0));
+            pSlDecay = ui(intParam("sldecay", "Pad Decay", 0, 15, 0));
+            pSlHear = ui(boolParam("slhear", "Hear Slice", false));
+            pSlPrev = ui(boolParam("slprev", "Prev Slice", false));
+            pSlNext = ui(boolParam("slnext", "Next Slice", false));
+            pSlAll = ui(boolParam("slall", "Copy To All", false));
+            pSlReset = ui(boolParam("slreset", "Reset Slice", false));
         }
         // the display (last, so nothing saved moves when it grows)
         auto ro = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -573,9 +608,10 @@ public:
         pPlaySlice = ro(intParam("playsl", "Play Slice", 0, 32, 0));                    // 0: none
         pPlayStep = ro(intParam("playstep", "Play Step", 0, kOrdSteps, 0));             // 0: none
         pBarStep = ro(intParam("barstep", "Bar Step", 0, 16, 0));                       // 0: none
+        pSlCount = ro(intParam("slcount", "Slice Count", 0, 32, 0));
         for (int c = 0; c < kWaveCols; ++c)
             pWave[c] = ro(intParam(("wave" + std::to_string(c + 1)).c_str(), ("Wave " + std::to_string(c + 1)).c_str(), 0,
-                                   2 * kWaveLv - 1, 0));
+                                   kWaveShades * kWaveLv - 1, 0));
         for (int b = 0; b < kSpecBands; ++b)
             pSpec[b] = ro(intParam(("spec" + std::to_string(b + 1)).c_str(), ("Spec " + std::to_string(b + 1)).c_str(), 0,
                                    kSpecLv - 1, 0));
@@ -594,6 +630,7 @@ public:
         if ((index == pOrdRnd || index == pOrdUndo || index == pOrdClear) && plain >= 0.5f)
             ordCmd_.store(index == pOrdClear ? 1 : index == pOrdUndo ? 2 : 3, std::memory_order_release);
         int v = (int)std::lround(plain);
+        if (sliceChanged(index, v)) return;
         if (index == pKickPre && v != kickPreSeen_) {
             kickPreSeen_ = v;
             const kick_t& k = kickPresets_[(size_t)clampi(v, 0, (int)KICK_PRESETS_ON - 1)];
@@ -636,6 +673,145 @@ public:
     }
     static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+    // ------------------------------------------------------------------ the slice editor --
+    // Each slice keeps its own settings (sl_); the editor's controls are one set the plugin fills with the slice touched
+    // and writes back into it. FX Bxx (a preset) and the BREAK page's Key settings (every slice at once) write them too.
+    int editIdx() const { return getInt(pEdit) - 1; }   // -1: closed
+    void sliceDefaults(SliceSet& s) const
+    {
+        s = SliceSet();
+        s.len = (uint8_t)clampi(getInt(pKeyLen), 0, (int)BRK_KEY_LENS - 1);
+        s.pitch = (int8_t)getInt(pKeyPitch);
+        s.mode = (uint8_t)clampi(getInt(pKeyMode), 0, BRK_KEY_MODES - 1);
+        s.decay = (uint8_t)clampi(getInt(pKeyDecay), 0, 15);
+    }
+    void presetInto(SliceSet& s, int pre)
+    {
+        const uint8_t* e = PADFX[clampi(pre, 0, kPadFx - 1)];
+        s.fx = e[0];
+        s.amt = e[1];
+        s.tone = e[2];
+        s.lvl = e[3];
+    }
+    void syncProxies()                    // the editor shows the slice
+    {
+        int e = editIdx();
+        if (e < 0 || e >= 32) return;
+        const SliceSet c = sl_[e];
+        bool was = syncing_;
+        syncing_ = true;
+        set(pSlPre, (float)getInt(pPadFx[e]));
+        set(pSlFx, c.fx);
+        set(pSlAmt, c.amt);
+        set(pSlTone, c.tone);
+        set(pSlLvl, c.lvl);
+        set(pSlLen, c.len);
+        set(pSlPitch, c.pitch);
+        set(pSlMode, c.mode);
+        set(pSlDecay, c.decay);
+        syncing_ = was;
+    }
+    void markCustom(int e)                // the slice's effect no longer a preset's
+    {
+        bool was = syncing_;
+        syncing_ = true;
+        set(pPadFx[e], (float)kPadFxCustom);
+        set(pSlPre, (float)kPadFxCustom);
+        syncing_ = was;
+    }
+    uint32_t sliceCount() const
+    {
+        return curBreak_ >= 0 ? breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].nslices : 16u;
+    }
+    // true: the index was the slice editor's (nothing else to do)
+    bool sliceChanged(int index, int v)
+    {
+        for (int k = 0; k < 32; ++k)
+            if (index == pPadFx[k]) {
+                if (!syncing_ && v < kPadFx) presetInto(sl_[k], v);
+                if (k == editIdx() && !syncing_) syncProxies();
+                return true;
+            }
+        if (index == pKeyLen || index == pKeyPitch || index == pKeyMode || index == pKeyDecay) {
+            for (SliceSet& c : sl_) {             // (the BREAK page's: every slice's pad at once)
+                if (index == pKeyLen) c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS - 1);
+                else if (index == pKeyPitch) c.pitch = (int8_t)clampi(v, -12, 12);
+                else if (index == pKeyMode) c.mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1);
+                else c.decay = (uint8_t)clampi(v, 0, 15);
+            }
+            if (!syncing_) syncProxies();
+            return true;
+        }
+        if (index == pEdit) {
+            syncProxies();
+            waveDirty_ = true;
+            if (!syncing_ && v >= 1 && !playing_) hearReq_.store(v, std::memory_order_release);   // (stopped: heard)
+            return true;
+        }
+        if (index == pWaveTouch) {
+            if (v >= 1 && v <= kWaveCols) set(pEdit, (float)(waveSlice_[v - 1] + 1));
+            return true;
+        }
+        bool hit = index == pSlPre || index == pSlFx || index == pSlAmt || index == pSlTone || index == pSlLvl ||
+                   index == pSlLen || index == pSlPitch || index == pSlMode || index == pSlDecay;
+        bool btn = index == pSlHear || index == pSlPrev || index == pSlNext || index == pSlAll || index == pSlReset;
+        if (btn) {
+            if (v >= 1)
+                slCmd_.store(index == pSlHear ? 1 : index == pSlPrev ? 2 : index == pSlNext ? 3 : index == pSlAll ? 4 : 5,
+                             std::memory_order_release);
+            return true;
+        }
+        if (!hit) return false;
+        int e = editIdx();
+        if (syncing_ || e < 0 || e >= 32) return true;
+        SliceSet& c = sl_[e];
+        if (index == pSlPre) {
+            set(pPadFx[e], (float)v);             // (a preset: into the slice, and back here)
+            return true;
+        }
+        uint8_t u = (uint8_t)clampi(v, 0, 255);
+        if (index == pSlFx && c.fx != u) { c.fx = (uint8_t)clampi(v, 0, BRK_SLX - 1); markCustom(e); }
+        else if (index == pSlAmt && c.amt != u) { c.amt = u; markCustom(e); }
+        else if (index == pSlTone && c.tone != u) { c.tone = u; markCustom(e); }
+        else if (index == pSlLvl && c.lvl != u) { c.lvl = u; markCustom(e); }
+        else if (index == pSlLen) c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS - 1);
+        else if (index == pSlPitch) c.pitch = (int8_t)clampi(v, -12, 12);
+        else if (index == pSlMode) c.mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1);
+        else if (index == pSlDecay) c.decay = (uint8_t)clampi(v, 0, 15);
+        return true;
+    }
+    // the editor's buttons (audio thread, as the order's): 1 hear, 2 previous, 3 next, 4 copy to all, 5 reset
+    void sliceCommand(int c)
+    {
+        int e = editIdx();
+        int ns = (int)std::max(1u, std::min(32u, sliceCount()));
+        if (c == 2 || c == 3) {
+            e = e < 0 ? 0 : (e + (c == 3 ? 1 : ns - 1)) % ns;
+            set(pEdit, (float)(e + 1));
+            return;
+        }
+        if (e < 0 || e >= 32) return;
+        if (c == 1) hearReq_.store(e + 1, std::memory_order_release);
+        else if (c == 4) {
+            bool was = syncing_;
+            syncing_ = true;
+            for (int k = 0; k < 32; ++k)
+                if (k != e) {
+                    sl_[k] = sl_[e];
+                    set(pPadFx[k], (float)getInt(pPadFx[e]));
+                }
+            syncing_ = was;
+        } else if (c == 5) {
+            sliceDefaults(sl_[e]);
+            bool was = syncing_;
+            syncing_ = true;
+            set(pPadFx[e], 0.0f);
+            syncing_ = was;
+            syncProxies();
+        }
+        dirty_.store(true, std::memory_order_release);
+    }
+
     // The FX slots' three settings, shown as the effect reads them (brk_fx.c's mappings).
     bool formatValue(int index, float plain, std::string& out) override
     {
@@ -648,6 +824,43 @@ public:
             std::snprintf(u, sizeof u, "%.1f BPM  %u BAR%s  %u SL%s", (double)v.bpm_x100 * 0.01, (unsigned)v.bars,
                           v.bars > 1u ? "S" : "", (unsigned)v.nslices, c >> 8 & 1 ? " HITS" : "");   // (31 characters at most)
             out = u;
+            return true;
+        }
+        if (index == pEdit) {
+            int v = (int)std::lround(plain);
+            if (v <= 0) out = "--";
+            else { std::snprintf(t, sizeof t, "SLICE %d  PAD %c%02d", v, v <= 16 ? 'B' : 'C', (v - 1) % 16 + 1); out = t; }
+            return true;
+        }
+        if (index == pSlCount) {
+            std::snprintf(t, sizeof t, "%d SLICES", (int)std::lround(plain));
+            out = t;
+            return true;
+        }
+        if (index == pSlAmt || index == pSlTone) {   // as the slice's effect reads them (brk.c voice_fx)
+            int e = editIdx();
+            int fx = e >= 0 && e < 32 ? sl_[e].fx : SLX_OFF;
+            float a = plain * 0.01f;
+            if (index == pSlTone) {
+                if (fx == SLX_LOPASS || fx == SLX_HIPASS) std::snprintf(t, sizeof t, "RES %d%%", (int)std::lround(plain));
+                else if (fx == SLX_RING) std::snprintf(t, sizeof t, "MIX %d%%", (int)std::lround(50.0f + 0.5f * plain));
+                else std::snprintf(t, sizeof t, "--");
+            } else {
+                auto hz = [&](float f) {
+                    if (f >= 1000.0f) std::snprintf(t, sizeof t, "%.1f kHz", (double)(f / 1000.0f));
+                    else std::snprintf(t, sizeof t, "%d Hz", (int)(f + 0.5f));
+                };
+                switch (fx) {
+                case SLX_LOPASS: hz(16000.0f * std::exp2(-a * 6.74f)); break;
+                case SLX_HIPASS: hz(30.0f * std::exp2(a * 7.38f)); break;
+                case SLX_CRUNCH: std::snprintf(t, sizeof t, "%d BIT", (int)(16.0f - 12.0f * a + 0.5f)); break;
+                case SLX_DRIVE: std::snprintf(t, sizeof t, "x%.1f", (double)(1.0f + 24.0f * a * a)); break;
+                case SLX_RING: hz(40.0f * std::exp2(a * 5.64f)); break;
+                case SLX_ECHO: case SLX_VERB: std::snprintf(t, sizeof t, "SEND %d%%", (int)std::lround(plain)); break;
+                default: std::snprintf(t, sizeof t, "--"); break;
+                }
+            }
+            out = t;
             return true;
         }
         if (index == pPlaySlice || index == pPlayStep || index == pBarStep) {
@@ -743,7 +956,7 @@ public:
             else { std::snprintf(t, sizeof t, "%s %d", v < 0 ? "LP" : "HP", v < 0 ? -v : v); out = t; }
             return true;
         }
-        if (index == pKeyDecay) {
+        if (index == pKeyDecay || index == pSlDecay) {
             int v = (int)std::lround(plain);
             if (v == 0) out = "NONE";
             else { std::snprintf(t, sizeof t, "%d ms", (int)(brk_key_decay_ms((uint32_t)v) + 0.5f)); out = t; }
@@ -806,6 +1019,14 @@ public:
         out.push_back(undoOk_ ? 1u : 0u);
         out.insert(out.end(), ordUndo_, ordUndo_ + kOrdSteps);   // the order before its last take, clear or random
         out.push_back(ordUndoOk_ ? 1u : 0u);
+        out.push_back('S');                       // the slices' own settings, and which preset each pad's FX shows
+        out.push_back('L');
+        out.push_back(1u);
+        for (const SliceSet& c : sl_) {
+            uint8_t b[8] = {c.fx, c.amt, c.tone, c.lvl, c.len, c.mode, c.decay, (uint8_t)c.pitch};
+            out.insert(out.end(), b, b + 8);
+        }
+        for (int k = 0; k < 32; ++k) out.push_back((uint8_t)getInt(pPadFx[k]));
     }
     void loadExtraState(const uint8_t* d, size_t n) override
     {
@@ -813,10 +1034,33 @@ public:
             std::memcpy(undo_, d, sizeof undo_);
             undoOk_ = d[sizeof undo_] != 0u;
         }
-        if (n == sizeof undo_ + 1u + kOrdSteps + 1u) {
-            std::memcpy(ordUndo_, d + sizeof undo_ + 1u, kOrdSteps);
-            ordUndoOk_ = d[sizeof undo_ + 1u + kOrdSteps] != 0u;
+        size_t at = sizeof undo_ + 1u;
+        if (n >= at + kOrdSteps + 1u) {
+            std::memcpy(ordUndo_, d + at, kOrdSteps);
+            ordUndoOk_ = d[at + kOrdSteps] != 0u;
         }
+        at += kOrdSteps + 1u;
+        if (n >= at + 3u + 32u * 9u && d[at] == 'S' && d[at + 1u] == 'L' && d[at + 2u] >= 1u) {
+            const uint8_t* q = d + at + 3u;
+            for (int k = 0; k < 32; ++k, q += 8) {
+                SliceSet& c = sl_[k];
+                c.fx = (uint8_t)clampi(q[0], 0, BRK_SLX - 1);
+                c.amt = (uint8_t)clampi(q[1], 0, 100);
+                c.tone = (uint8_t)clampi(q[2], 0, 100);
+                c.lvl = (uint8_t)clampi(q[3], 0, 100);
+                c.len = (uint8_t)clampi(q[4], 0, (int)BRK_KEY_LENS - 1);
+                c.mode = (uint8_t)clampi(q[5], 0, BRK_KEY_MODES - 1);
+                c.decay = (uint8_t)clampi(q[6], 0, 15);
+                c.pitch = (int8_t)clampi((int8_t)q[7], -12, 12);
+            }
+            bool was = syncing_;
+            syncing_ = true;                      // (the presets' names as saved, their settings not loaded again)
+            for (int k = 0; k < 32; ++k) set(pPadFx[k], (float)clampi(q[k], 0, kPadFxCustom));
+            syncing_ = was;
+        }
+        set(pEdit, 0.0f);                         // (the editor closed)
+        hearReq_.store(0);
+        dirty_.store(true);
     }
 
     // ------------------------------------------------------------------ the bank --
@@ -970,16 +1214,24 @@ public:
             waveDirty_ = true;
         }
         pushOrder();
-        for (int k = 0; k < 32; ++k) {           // PAD FX: each slice's own effect, whenever it plays
-            const uint8_t* e = PADFX[clampi(getInt(pPadFx[k]), 0, kPadFx - 1)];
+        for (int k = 0; k < 32; ++k) {           // each slice's own effect, whenever it plays, and how its pad plays it
+            const SliceSet c = sl_[k];
             brk_slicefx_t f;
             brk_slicefx_defaults(&f);
-            f.type = e[0];
-            f.amount = e[1];
-            f.tone = e[2];
-            f.level = e[3];
+            f.type = c.fx < BRK_SLX ? c.fx : (uint8_t)SLX_OFF;
+            f.amount = c.amt;
+            f.tone = c.tone;
+            f.level = c.lvl;
             brk_slicefx((uint32_t)k, &f);
+            brk_keyset_t ks;
+            brk_keyset_defaults(&ks);
+            ks.len = (uint8_t)clampi(c.len, 0, (int)BRK_KEY_LENS - 1);
+            ks.pitch = c.pitch;
+            ks.mode = (uint8_t)clampi(c.mode, 0, BRK_KEY_MODES - 1);
+            ks.start = (uint8_t)(clampi(c.decay, 0, 15) << 4);
+            brk_keyset((uint32_t)k, &ks);
         }
+        if (getInt(pEdit) > (int)sliceCount()) set(pEdit, 0.0f);   // (fewer slices: the one edited gone)
         sound_ = clampi(getInt(pSound), 0, 2);
         brk_pitch((float)getInt(pPitch));
         brk_pitch_mode(getInt(pPMode) == 0, 30.0f);
@@ -998,13 +1250,6 @@ public:
         brk_gen(&g);
         brk_chaos((uint32_t)getInt(pChAmt) | MATH_N[clampi(getInt(pChMath), 0, 5)] << 8 |
                   (uint32_t)getInt(pChRolls) << 16 | (uint32_t)getInt(pChSeed) << 24);
-        brk_keyset_t ks;
-        brk_keyset_defaults(&ks);
-        ks.len = (uint8_t)clampi(getInt(pKeyLen), 0, (int)BRK_KEY_LENS - 1);
-        ks.pitch = (int8_t)getInt(pKeyPitch);
-        ks.mode = (uint8_t)clampi(getInt(pKeyMode), 0, BRK_KEY_MODES - 1);
-        ks.start = (uint8_t)(clampi(getInt(pKeyDecay), 0, 15) << 4);
-        for (uint32_t k = 0; k < BRK_SLICE_SET; ++k) brk_keyset(k, &ks);
         brk_padset_t pd;
         brk_padset_defaults(&pd);
         for (int i = 0; i < 3; ++i) pd.roll_div[i] = (uint8_t)clampi(getInt(pRollDiv[i]), 0, (int)BRK_ROLL_DIVS - 1);
@@ -1235,12 +1480,16 @@ public:
             waveDirty_ = false;
             const Break& b = breaks_[(size_t)curBreak_];
             const brk_break_t& v = b.var[curCut_ >> 8][curCut_ & 0xFF];
+            int ed = editIdx();
             for (int c = 0; c < kWaveCols; ++c) {
                 uint32_t at = (uint32_t)((uint64_t)v.len * (uint32_t)c / kWaveCols + v.len / kWaveCols / 2u), k = 0;
                 while (k + 1u < v.nslices && v.slice[k + 1u] <= at) ++k;
+                waveSlice_[c] = (uint8_t)k;       // (a touch on the column: this slice)
                 int lv = (int)std::lround(std::sqrt(b.wave[c]) * (kWaveLv - 1));   // (heard rather than measured)
-                setNormalised(pWave[c], (float)((k & 1u) * kWaveLv + lv) / (float)(2 * kWaveLv - 1));
+                int shade = (int)k == ed ? 2 : (int)(k & 1u);
+                setNormalised(pWave[c], (float)(shade * kWaveLv + lv) / (float)(kWaveShades * kWaveLv - 1));
             }
+            setNormalised(pSlCount, (float)v.nslices / 32.0f);
             setNormalised(pInfo, getNormalised(pInfo) > 0.5f ? 0.0f : 1.0f);   // (its text anew)
         }
         bool live = curBreak_ >= 0 && (st.playing || st.key >= 0);
@@ -1348,6 +1597,15 @@ public:
             set(pOrdUndo, 0.0f);
             set(pOrdClear, 0.0f);
         }
+        int sc = slCmd_.exchange(0, std::memory_order_acq_rel);
+        if (sc) {
+            sliceCommand(sc);
+            set(pSlHear, 0.0f);
+            set(pSlPrev, 0.0f);
+            set(pSlNext, 0.0f);
+            set(pSlAll, 0.0f);
+            set(pSlReset, 0.0f);
+        }
         if (dirty_.exchange(false, std::memory_order_acq_rel)) applyAll();
 
         // the MPC's transport: its tempo always; playing, the break follows its song position
@@ -1367,6 +1625,23 @@ public:
         playing_ = play;
         if (!play || getInt(pChopRec) == 0 || (getInt(pChopRec) == 1 && !recNow_)) ordTake_ = false;   // (a take ends)
         float sp16 = 44100.0f * 15.0f / bpm;
+        int hr = hearReq_.exchange(0, std::memory_order_acq_rel);
+        if (hr >= 1 && hr <= 32) {               // a slice touched or HEAR: its pad pressed for its length
+            if (hearKey_ >= 0) brk_key(hearKey_, 0);
+            hearKey_ = hr - 1;
+            const SliceSet c = sl_[hearKey_];
+            float steps = curBreak_ >= 0 ? (float)(breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].bars *
+                                                   BRK_STEPS_PER_BAR) / (float)std::max(1u, sliceCount()) : 1.0f;
+            float len = std::min(4.0f, std::max(1.0f, BRK_KEY_SLICES[clampi(c.len, 0, (int)BRK_KEY_LENS - 1)]));
+            hearLeft_ = (int)(steps * len * sp16);
+            brk_key(hearKey_, 1);
+        } else if (hearKey_ >= 0) {
+            hearLeft_ -= n;
+            if (hearLeft_ <= 0) {
+                brk_key(hearKey_, 0);
+                hearKey_ = -1;
+            }
+        }
         if (play && t.ppqValid) {
             double q = t.ppqPos * 4.0;
             if (q < 0.0) q = 0.0;
@@ -1557,7 +1832,11 @@ public:
 private:
     bool owner_ = false, engineReady_ = false, playing_ = false, kill_ = false, laneDirty_ = true, recNow_ = false;
     std::atomic<bool> dirty_{true};
-    std::atomic<int> laneCmd_{0}, ordCmd_{0}, showBrk_{-1}, showCut_{0};
+    std::atomic<int> laneCmd_{0}, ordCmd_{0}, showBrk_{-1}, showCut_{0}, slCmd_{0}, hearReq_{0};
+    SliceSet sl_[32];
+    bool syncing_ = false;
+    uint8_t waveSlice_[kWaveCols] = {};
+    int hearKey_ = -1, hearLeft_ = 0;
     int curCut_ = 0;
     bool waveDirty_ = true, ordTake_ = false, ordUndoOk_ = false;
     uint8_t ordUndo_[kOrdSteps] = {};
