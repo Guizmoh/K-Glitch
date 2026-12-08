@@ -1474,8 +1474,8 @@ public:
         }
         if (brk) {
             selBrkReq_.store(k + 1);
-            const brk_break_t& b = breaks_[(size_t)(nBank_ + k)].b;
-            message("BREAK " + std::to_string(k + 1) + ": " + b.name + " " + std::to_string((b.bpm_x100 + 50u) / 100u));
+            const Break& B = breaks_[(size_t)(nBank_ + k)];   // (cut on its hits: said, and where to fine-tune it)
+            message(std::string(B.b.name) + ": " + std::to_string(B.var[CM_TRANS][0].nslices) + " SLICES");
         } else {
             static const char* const DR[3] = {"SNARE", "HAT", "CLAP"};
             selSmpReq_.store((to - 1) << 8 | (k + 1));

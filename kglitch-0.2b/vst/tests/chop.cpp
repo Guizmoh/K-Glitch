@@ -437,7 +437,7 @@ int main(int argc, char** argv)
         touch(rowOf("dnb loop 172.wav"));
         CHECKU(until([&] { return D(ub) == "DNB LOOP 172"; }, 5.0), "loaded as a break: User Break " + D(ub) + " (" + D(info) + ")");
         render(0.3, [] {});
-        check(D(info) == "BREAK 2: DNB LOOP 172 172" && D(P("Loop Info")).find("172.0 BPM  1 BAR  8 SL") == 0,
+        check(D(info) == "DNB LOOP 172: 8 SLICES" && D(P("Loop Info")).find("172.0 BPM  1 BAR  8 SL") == 0,
               "it plays, chopped on its 8 hits: " + D(P("Loop Info")));
         check(D(mode) == "TRANSIENT" && D(slices) == "AUTO", "an import chops on the hits: " + D(mode) + " " + D(slices));
         setChoice(to, 3, 4);

@@ -20,8 +20,8 @@ LES PADS (n'importe quel canal MIDI de la piste)
 
 L'ÉCRAN
   Touches F1 à F8 : CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ.
-  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, SAMPLE, SETUP, ORD 1-16, ORD 17-32, STEP FX,
-  FX BANK B, FX BANK C, MAP). En bas de chaque page : la loop, le pas et la slice joués.
+  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, EDIT, SAMPLE, SETUP, ORD 1-16, ORD 17-32,
+  STEP FX, FX BANK B, FX BANK C, MAP). En bas de chaque page : la loop, le pas et la slice joués.
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
 
@@ -31,9 +31,26 @@ CHOPPER UNE LOOP (F1 CHOP)
     son pad (B01 à C16) : blanche quand elle joue, cyan quand son pad est tenu, cerclée d'orange quand on
     l'édite. Puis la forme d'onde, colorée comme la bande RVB de la FM-1 (rouge les basses, vert les médiums,
     bleu les aigus) : la slice qui joue en blanc, celle qu'on édite en orange, la tête de lecture.
-  SETUP : USER BREAK : votre loop. SLICES : en combien de morceaux la couper (AUTO = 16 par mesure, ou 4 à 32).
-    CHOP MODE : GRID (coupes régulières) ou HITS (chaque coupe recalée sur le coup le plus proche). ORDER ON,
-    CHOP REC, ORD RANDOM / UNDO / CLEAR, BREAK LVL, PITCH, KEY SNAP, MASTER.
+  SETUP : USER BREAK : votre loop. SLICES : en combien de morceaux la couper (AUTO, ou 4 à 32).
+    CHOP MODE : GRID (coupes régulières, AUTO = 16 par mesure), HITS (la grille, chaque coupe recalée sur le coup
+    le plus proche), TRANSIENT (coupée sur ses coups : AUTO = autant de slices que de coups, jusqu'à 32 ; 8 = ses
+    8 coups les plus forts), MANUAL (vos coupes, faites dans EDIT). ORDER ON, CHOP REC, ORD RANDOM / UNDO / CLEAR,
+    BREAK LVL, PITCH, KEY SNAP, MASTER.
+  EDIT : l'éditeur de découpe, pour choisir à la main le début et la fin de chaque slice.
+    En haut, la slice éditée (son pad, sa durée, le nombre de slices, le mode) ; dessous, toute la loop (touchez
+    une slice pour l'éditer), puis la slice en gros plan avec ses deux repères orange (début, fin) et la tête de
+    lecture. Les coupes se suivent comme sur la MPC : la fin d'une slice est le début de la suivante.
+      Q5 EDIT SLICE : la slice éditée.   Q6 SLICE START, Q7 SLICE END : déplacer son début, sa fin (en secondes).
+      Q8 ZOOM : FIT SLICE (la slice et un peu autour), WHOLE LOOP, 1 BAR ... 1/8 BEAT : plus étroit = plus fin.
+        Au bout de la course du potard, la vue avance avec le repère.
+      Toucher le gros plan : le repère le plus proche vient là (loin des deux, dans une autre slice : celle-ci).
+      < > : slice d'avant, d'après. HEAR : l'écouter (MPC à l'arrêt, chaque réglage se fait aussi entendre).
+      SPLIT : la couper en deux (sur son coup le plus fort, sinon au milieu). MERGE : la fusionner avec la
+      suivante. SNAP HIT : son début sur le coup le plus proche. AUTO CHOP : revenir à la découpe automatique.
+      Q1 CHOP MODE, Q2 SLICES, Q3 CHOP SENS (combien de coups TRANSIENT retient : plus haut = plus de slices),
+      Q4 ZERO SNAP (chaque coupe posée sur un passage à zéro : pas de clic).
+    Dès qu'une coupe est touchée, CHOP MODE passe sur MANUAL. Vos coupes sont sauvées avec le projet, pour
+    chaque loop. La loop jouée telle quelle (pas "--") reste fidèle : chaque slice part à sa place exacte.
   L'ORDRE (ORD 1-16, ORD 17-32) : les 32 pas de la boucle, chacun dit quelle slice jouer :
     --  la slice d'origine de ce pas,   REST  un silence,   1 à 32  cette slice,   1 REV à 32 REV  à l'envers.
     ORDER ON : l'ordre joue (OFF : la loop telle quelle, l'ordre gardé). La case du pas joué s'allume.
@@ -89,8 +106,9 @@ VOS PROPRES SONS (fichiers .wav)
     carte SD, clé USB et le disque interne de la MPC). Touchez une ligne : elle est choisie (AUTO HEAR : vous
     l'entendez) ; touchez-la encore, ou OPEN / LOAD : le dossier s'ouvre, ou le .wav est chargé. UP : le dossier
     du dessus. < > : la page d'avant, d'après. HEAR : écouter le fichier. Le potard BROWSE (Q-Link) fait défiler.
-    LOAD TO : BREAK (votre loop, elle joue aussitôt, USER BREAK passe dessus), ou SNARE, HAT, CLAP (le son de cette
-    drum). Rien à recharger : le fichier est lu pendant que la MPC joue.
+    LOAD TO : BREAK (votre loop, elle joue aussitôt, USER BREAK passe dessus, et elle est découpée toute seule
+    sur ses coups : TRANSIENT, AUTO ; le message dit combien de slices ; à retoucher dans F1 > EDIT), ou SNARE,
+    HAT, CLAP (le son de cette drum). Rien à recharger : le fichier est lu pendant que la MPC joue.
     32 places pour les loops et 32 pour les sons ; le projet garde le chemin de chaque fichier et les recharge.
   Au chargement du plugin, ces dossiers remplissent aussi les places (à la racine, à côté de "VST2 Plugins") :
     K-GLITCH/Breaks/    vos breaks
@@ -129,12 +147,21 @@ playing white, the one edited amber) with its playhead. Hold a slice's pad (or t
 under the wave on that slice, on the Q-Links while held: Q9-12 its effect, amount, tone, level; Q5-8 its own filter
 (LO-PASS, HI-PASS, BAND; cutoff, resonance) and preset; Q1-4 its pad's repeat length, pitch, mode (REVERSE: played
 backwards), decay; hear, copy to all, reset.
+EDIT: the chop editor, each slice's start and end by hand. The whole loop (touch a slice to edit it), the slice seen
+close up with its start and end markers and the playhead. Q5 EDIT SLICE, Q6 SLICE START, Q7 SLICE END (the cuts are
+linked: a slice's end is the next one's start), Q8 ZOOM (FIT SLICE, WHOLE LOOP, 1 BAR to 1/8 BEAT; at the knob's end
+the view follows). A touch on the zoom moves the nearest marker there. < > HEAR, SPLIT (at its strongest hit), MERGE
+(with the next), SNAP HIT (its start on the nearest hit), AUTO CHOP (back to the automatic cut). Q1 CHOP MODE, Q2
+SLICES, Q3 CHOP SENS (how many hits TRANSIENT keeps), Q4 ZERO SNAP (cuts on zero crossings: no clicks). A cut moved
+makes the chop MANUAL, saved with the project for each loop.
 SAMPLE: a file browser (the drives, their folders and .wav files): touch a row, touch it again (or OPEN / LOAD) to
-open a folder or load the file, as the BREAK (played at once) or the SNARE, HAT or CLAP one-shot; HEAR, AUTO HEAR, UP,
+open a folder or load the file, as the BREAK (played at once, and cut on its hits: TRANSIENT, AUTO; fine-tune it
+in F1 > EDIT) or the SNARE, HAT or CLAP one-shot; HEAR, AUTO HEAR, UP,
 pages, the BROWSE knob. 32 places for loops and 32 for one-shots; a project keeps their files' paths and loads them
 again. K-GLITCH/Breaks and K-GLITCH/Samples at the drive's root also fill them when the plugin loads ("AMEN 172.wav":
 the tempo in the name sets the loop's exact length).
-SETUP: SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut the loop; ORDER ON, CHOP REC, ORD RANDOM / UNDO / CLEAR;
+SETUP: SLICES (AUTO, 4-32) and CHOP MODE (GRID, HITS: the grid moved onto the hits, TRANSIENT: on its hits,
+MANUAL: your own cuts) cut the loop; ORDER ON, CHOP REC, ORD RANDOM / UNDO / CLEAR;
 LOOP PLAY: WITH MPC (the loop plays whenever the MPC plays), PADS ONLY (it never plays by itself: put the MPC in REC
 + PLAY and play the slices on pads B and C, the MPC records the notes into its sequence and plays them back), D01
 GATE (the loop, in time, while D01 is held: one long note in the sequence); VELOCITY; EXPORT MIDI (the chop as it
