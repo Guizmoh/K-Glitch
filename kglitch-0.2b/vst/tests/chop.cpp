@@ -5,7 +5,11 @@
 // wave, or a slice's pad) edits its slice, its filter included.
 #include "mpc_vst2_abi.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <fstream>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -46,10 +50,12 @@ static std::string D(int i)
     fx->dispatcher(fx, effGetParamDisplay, i, 0, b, 0.0f);
     return b;
 }
+#define CHECKU(cond, msg) do { bool ok_ = (cond); check(ok_, msg); } while (0)
 static void setChoice(int i, int k, int n) { fx->setParameter(fx, i, (float)k / (float)(n - 1)); }
 
 // render sec seconds playing at 170 BPM; each 20 ms call probe(); note n (if >= 0) pressed at noteAt seconds
-template <class F> static std::vector<float> render(double sec, F probe, int n = -1, double noteAt = 0.0)
+template <class F> static std::vector<float> render(double sec, F probe, int n = -1, double noteAt = 0.0, int hold = 20,
+                                                   int vel = 100)
 {
     const int B = 128;
     std::vector<float> l(B), r(B), out;
@@ -63,13 +69,13 @@ template <class F> static std::vector<float> render(double sec, F probe, int n =
     fx->dispatcher(fx, effMainsChanged, 0, 1, nullptr, 0.0f);
     int noteBlock = n >= 0 ? (int)(noteAt * 44100.0) / B : -1;
     for (int k = 0; k < (int)(sec * 44100.0) / B; ++k) {
-        if (k == noteBlock || k == noteBlock + 20) {
+        if (k == noteBlock || k == noteBlock + hold) {
             VstMidiEvent e{};
             e.type = kVstMidiType;
             e.byteSize = sizeof e;
             e.midiData[0] = (char)(k == noteBlock ? 0x90 : 0x80);
             e.midiData[1] = (char)n;
-            e.midiData[2] = 100;
+            e.midiData[2] = (char)(k == noteBlock ? vel : 0);
             VstEvents ev{};
             ev.numEvents = 1;
             ev.events[0] = (VstEvent*)&e;
@@ -106,7 +112,7 @@ int main(int argc, char** argv)
     }
     fx->setParameter(fx, kv, 0.0f);            // the loop alone
     fx->setParameter(fx, dv, 0.0f);
-    setChoice(ub, 1, 17);                      // the test's own loop
+    setChoice(ub, 1, 33);                      // the test's own loop
 
     // 1. the display: the loop's info, the wave, the playhead moving, the steps counting
     std::set<std::string> posSeen, stepSeen;
@@ -288,6 +294,121 @@ int main(int argc, char** argv)
         check(fx->dispatcher(fx, effCanBeAutomated, sfilt, 0, nullptr, 0.0f) == 0, "the editor's own knobs never automated");
     }
 
+    // 8. the SAMPLE page: the drive browsed, a loop and a clap loaded from it; the exports; LOOP PLAY; the velocity;
+    //    the places loaded again with the project
+    {
+        std::string root = std::getenv("MPC_PLUGIN_FOLDER");
+        for (int k = 0; k < 2; ++k) root = root.substr(0, root.find_last_of('/'));
+        int brs = P("Browse"), row = P("Browse Row"), up = P("Folder Up"), to = P("Load To"), path = P("Browse Path"),
+            info = P("Browse Info"), r1 = P("Browse 1"), autoH = P("Auto Hear"), clapS = P("Clap Smp"),
+            expM = P("Export MIDI"), expS = P("Export Slices"), lplay = P("Loop Play"), velo = P("Velocity");
+        (void)brs;
+        const int B = 128;
+        std::vector<float> l(B), r(B);
+        float* o[2] = {l.data(), r.data()};
+        ti = VstTimeInfo();
+        ti.sampleRate = 44100.0;
+        ti.tempo = 170.0;
+        ti.flags = kVstTempoValid;
+        auto pump = [&](double sec) {
+            for (int k = 0; k < (int)(sec * 44100.0) / B; ++k) {
+                fx->processReplacing(fx, nullptr, o, B);
+                if (k % 8 == 0) usleep(1000);
+            }
+        };
+        auto until = [&](auto cond, double sec) {
+            for (int k = 0; k < (int)(sec * 50) && !cond(); ++k) pump(0.02);
+            return cond();
+        };
+        auto rowOf = [&](const std::string& s) {
+            for (int k = 0; k < 10; ++k)
+                if (D(r1 + 2 * k).find(s) != std::string::npos) return k;
+            return -1;
+        };
+        auto touch = [&](int k) {             // a touch on the row, then again: open it / load it
+            for (int t = 0; t < 2; ++t) {
+                fx->setParameter(fx, row, (float)(k + 1) / 10.0f);
+                pump(0.03);
+            }
+        };
+        fx->setParameter(fx, autoH, 0.0f);
+        CHECKU(until([&] { return D(path) == "DRIVES" && rowOf("(THIS DRIVE)") >= 0; }, 3.0),
+              "the SAMPLE page lists the drives (" + D(path) + ", " + D(r1) + ")");
+        touch(rowOf("(THIS DRIVE)"));
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "the drive opened: " + D(path) + " (" + D(r1) + ")");
+        touch(rowOf("Loops /"));
+        CHECKU(until([&] { return rowOf("dnb loop 172.wav") >= 0; }, 3.0), "its folder Loops: " + D(r1) + " / " + D(r1 + 2));
+        setChoice(to, 0, 4);
+        touch(rowOf("dnb loop 172.wav"));
+        CHECKU(until([&] { return D(ub) == "DNB LOOP 172"; }, 5.0), "loaded as a break: User Break " + D(ub) + " (" + D(info) + ")");
+        render(0.3, [] {});
+        check(D(info) == "BREAK 2: DNB LOOP 172 172" && D(P("Loop Info")).find("172.0 BPM  1 BAR") == 0,
+              "it plays: " + D(P("Loop Info")));
+        setChoice(to, 3, 4);
+        touch(rowOf("clap one.wav"));
+        CHECKU(until([&] { return D(clapS) == "CLAP ONE"; }, 5.0), "loaded as the clap's one-shot: " + D(clapS));
+        fx->setParameter(fx, up, 1.0f);
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "FOLDER UP: " + D(path));
+
+        // EXPORT MIDI: the order as notes (slice 5, a rest, then the loop's own slices 3..16)
+        for (int i = 0; i < 32; ++i) setChoice(ord[i], 0, 66);
+        setChoice(ord[0], 2 + 4, 66);
+        setChoice(ord[1], 1, 66);
+        fx->setParameter(fx, ordOn, 1.0f);
+        fx->setParameter(fx, expM, 1.0f);
+        CHECKU(until([&] { return D(info) == "MIDI IN K-GLITCH/EXPORTS"; }, 3.0), "EXPORT MIDI: " + D(info));
+        std::string mid = root + "/K-GLITCH/Exports/DNB LOOP 172 ORDER 170.mid";
+        std::ifstream mf(mid, std::ios::binary);
+        std::vector<uint8_t> m((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+        int ons = 0, first = -1;
+        for (size_t i = 22; i + 2 < m.size(); ++i)
+            if (m[i] == 0x90 && m[i + 2] == 100) { ++ons; if (first < 0) first = m[i + 1]; }
+        check(m.size() > 22 && m[0] == 'M' && m[1] == 'T' && ons == 15 && first == 57,
+              "the .mid: " + std::to_string(ons) + " notes, the first " + std::to_string(first) + " (" + mid + ")");
+        fx->setParameter(fx, expS, 1.0f);
+        CHECKU(until([&] { return D(info) == "16 SLICES IN K-GLITCH/EXPORTS"; }, 3.0), "EXPORT SLICES: " + D(info));
+        int wavs = 0;
+        if (DIR* dd = opendir((root + "/K-GLITCH/Exports/DNB LOOP 172 SLICES").c_str())) {
+            while (dirent* e = readdir(dd)) wavs += std::strstr(e->d_name, ".wav") != nullptr;
+            closedir(dd);
+        }
+        check(wavs == 16, "16 .wav in its folder (" + std::to_string(wavs) + ")");
+        for (int i = 0; i < 32; ++i) setChoice(ord[i], 0, 66);
+
+        // LOOP PLAY: PADS ONLY: nothing plays with the MPC but the pads (its sequence); D01 GATE: the loop while D01 held
+        setChoice(lplay, 1, 3);
+        double none = rms(render(2.0, [] {}));
+        double pad = rms(render(2.0, [] {}, 53 + 4, 0.3, 120, 127));
+        double soft = rms(render(2.0, [] {}, 53 + 4, 0.3, 120, 20));
+        std::printf("      PADS ONLY: MPC playing %.5f, pad B05 %.4f, softly %.4f\n", none, pad, soft);
+        check(none < 1e-3 && pad > 0.01, "PADS ONLY: the loop silent with the MPC, its pads heard");
+        check(soft < pad * 0.5, "the pads' velocity on the slices");
+        fx->setParameter(fx, velo, 0.0f);
+        double flat = rms(render(2.0, [] {}, 53 + 4, 0.3, 120, 20));
+        check(flat > pad * 0.8, "Velocity off: every hit full");
+        fx->setParameter(fx, velo, 1.0f);
+        setChoice(lplay, 2, 3);
+        double g0 = rms(render(2.0, [] {})), g1 = rms(render(2.0, [] {}, 85, 0.2, 400));
+        std::printf("      D01 GATE: without D01 %.5f, D01 held %.4f\n", g0, g1);
+        check(g0 < 1e-3 && g1 > 0.01, "D01 GATE: the loop plays while D01 is held");
+        setChoice(lplay, 0, 3);
+
+        // the places come back with the project (a new instance: the loop and the clap loaded again from their files)
+        void* c3 = nullptr;
+        VstIntPtr n3 = fx->dispatcher(fx, effGetChunk, 0, 0, &c3, 0.0f);
+        std::vector<uint8_t> sv((uint8_t*)c3, (uint8_t*)c3 + n3);
+        fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.0f);
+        fx = ((AEffect * (*)(audioMasterCallback)) dlsym(h, "VSTPluginMain"))(host);
+        fx->dispatcher(fx, effOpen, 0, 0, nullptr, 0.0f);
+        fx->dispatcher(fx, effSetSampleRate, 0, 0, nullptr, 44100.0f);
+        fx->dispatcher(fx, effSetBlockSize, 0, 128, nullptr, 0.0f);
+        fx->dispatcher(fx, effMainsChanged, 0, 1, nullptr, 0.0f);
+        fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)sv.size(), sv.data(), 0.0f);
+        CHECKU(until([&] { return D(ub) == "DNB LOOP 172" && D(clapS) == "CLAP ONE"; }, 5.0),
+              "a project loaded: its places again (" + D(ub) + ", " + D(clapS) + ")");
+        render(0.3, [] {});
+        check(D(P("Loop Info")).find("172.0 BPM") == 0, "and its loop plays: " + D(P("Loop Info")));
+    }
     fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.0f);
     std::printf("%s\n", fails ? "Result: FAIL" : "Result: PASS");
     return fails ? 1 : 0;

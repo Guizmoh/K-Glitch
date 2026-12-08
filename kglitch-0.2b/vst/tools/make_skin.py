@@ -52,7 +52,7 @@ def argb(c, a=255):
 # A control: "Name" (a knob: the kind follows the parameter), or (name, widget): knob, bi (centre-zero knob), menu
 # (knob whose double tap lists the choices), toggle, button (momentary), step (a SEQ pad); None: empty.
 BI = {"Snare S.Tune", "Hat S.Tune", "Clap S.Tune", "Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
-BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane", "Ord Random", "Ord Undo", "Ord Clear"}
+BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane", "Ord Random", "Ord Undo", "Ord Clear", "Export MIDI", "Export Slices"}
 BI |= {"Pad Pitch"}
 # the player's own sounds: their names are the files found when the plugin loads, so no fixed list on the skin (the MPC
 # shows the plugin's own text; the knob runs through the 17 places)
@@ -64,7 +64,8 @@ ER = [(0, 0), (288, 100), (393, 100), (498, 100)]   # (the slice editor's rows: 
 ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k for k in range(1, 33)]
 # what the plugin writes for CHOP's display, never a control
 DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step", "Slice Count", "Held Slice"] + \
-          ["Wave %d" % c for c in range(1, 65)]
+          ["Wave %d" % c for c in range(1, 65)] + ["Browse Path", "Browse Info", "Browse Page", "Browse Hi"] + \
+          ["Browse %d" % r for r in range(1, 11)] + ["Browse Kind %d" % r for r in range(1, 11)]
 WAVE_COLS, WAVE_LV = 64, 14
 # the wave's colours (the plugin's): the loop's own six, by where a column's energy lies (lows red, mids green, highs
 # blue, as the FM-1's RGB strip), then the slice playing (white) and the slice edited (amber)
@@ -87,9 +88,11 @@ def page(fk, name, sub, cols, extra=None, qdir="Column", slots_when=None, rows=N
 # the Q-Links: its effect (Q9-12), its filter (Q5-8), how its pad plays it (Q1-4: repeat length, pitch, mode, decay)
 page(0, "CHOP", "LOOP", [[None, SLICE_FX_ROW[c], SLICE_FLT_ROW[c], SLICE_PAD_ROW[c]] for c in range(4)],
      extra=["loopview", "editsheet", "editbar", "edithint"], slots_when="open", rows=ER)
-page(0, "CHOP", "SETUP", [["User Break", "Order On", "Break Lvl", None], ["Slices", "Ord Random", "Pitch", None],
-                          ["Chop Mode", "Ord Undo", "Key Snap", None], ["Chop REC", "Ord Clear", "Master", None]],
-     extra=["setuphelp"])
+# SAMPLE: the drives' folders and .wav files; a touch selects, a touch again opens or loads (as a break or a drum's one-shot)
+page(0, "CHOP", "SAMPLE", [[None] * 4, [None] * 4, [None] * 4, ["Browse", "Load To", "Auto Hear", "User Break"]],
+     extra=["browser"])
+page(0, "CHOP", "SETUP", [["User Break", "Order On", "Break Lvl", "Loop Play"], ["Slices", "Ord Random", "Pitch", "Velocity"],
+                          ["Chop Mode", "Ord Undo", "Key Snap", "Export MIDI"], ["Chop REC", "Ord Clear", "Master", "Export Slices"]])
 page(0, "CHOP", "ORD 1-16", [[("Ord %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)], extra=["ordlamps:1"])
 page(0, "CHOP", "ORD 17-32", [[("Ord %d" % (r * 4 + c + 17), "menu") for r in range(4)] for c in range(4)],
      extra=["ordlamps:17"])
@@ -140,7 +143,8 @@ FX_HELP = ["EMPTY: PICK AN EFFECT IN TYPE", "A CUTOFF   B RESONANCE   C LOW / BA
            "A DRIVE   B WARMTH   C WOW", "A LOW   B MID   C HIGH (AMOUNTS)   MIX: PARALLEL", "A DRIVE   B KNEE   C CEILING"]
 
 PAD_NOTES = [  # bank, its four rows top to bottom as the MPC's pads (13-16 on top), and what each pad does
-    ("A", "PADS · KICK SN HAT CLAP · KILL"), ("B", "SLICES 1-16"), ("C", "SLICES 17-32"), ("E", "GLITCH (THE BANK'S 16)")]
+    ("A", "PADS · KICK SN HAT CLAP · KILL"), ("B", "SLICES 1-16"), ("C", "SLICES 17-32"),
+    ("D", "D01: THE LOOP WHILE HELD (LOOP PLAY: D01 GATE)"), ("E", "GLITCH (THE BANK'S 16)")]
 PADS_A = ["ROLL 1/8", "ROLL 1/16", "ROLL 1/32", "REVERSE", "FREEZE", "HALF", "VINYL", "GATE", "RANDOM", "FILTER", "DUB",
           "KICK", "SNARE", "HAT", "CLAP", "KILL BRK"]
 
@@ -563,6 +567,34 @@ def loop_pngs(out):
     d.line([16, 42, ew - 16, 42], fill=(36, 46, 60, 255))
     im.save(out / "kg_editor.png", optimize=True)
     panel_png(out / "kg_panel_wide.png", 1238, 107)
+    # the SAMPLE page: its panel (a line under the folder, one over the buttons), a row selected, the rows' icons
+    bw_, bh_ = 940, 560
+    im = down(card(bw_, bh_, 14, (18, 24, 32), (12, 16, 22), EDGE, s=2), (bw_, bh_))
+    d = ImageDraw.Draw(im)
+    d.line([14, 42, bw_ - 14, 42], fill=(36, 46, 60, 255))
+    d.line([14, 494, bw_ - 14, 494], fill=(36, 46, 60, 255))
+    for r in range(1, 10):
+        d.line([24, 46 + 44 * r, bw_ - 24, 46 + 44 * r], fill=(22, 29, 39, 255))
+    im.save(out / "kg_browser.png", optimize=True)
+    sel = Image.new("RGBA", (920 * SS, 42 * SS), (0, 0, 0, 0))
+    rr(ImageDraw.Draw(sel), [0, SS, 920 * SS - 1, 41 * SS], 8 * SS, fill=AMBER + (60,), outline=AMBER_HI + (255,), width=2 * SS)
+    down(sel, (920, 42)).save(out / "kg_brrow_sel.png", optimize=True)
+    Image.new("RGBA", (920, 42), (0, 0, 0, 0)).save(out / "kg_none_row.png", optimize=True)
+    ic = Image.new("RGBA", (28 * SS, 28 * SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ic)
+    rr(d, [2 * SS, 5 * SS, 13 * SS, 10 * SS], 2 * SS, fill=AMBER_HI + (255,))
+    rr(d, [2 * SS, 8 * SS, 26 * SS, 24 * SS], 3 * SS, fill=AMBER + (255,))
+    down(ic, (28, 28)).save(out / "kg_ic_dir.png", optimize=True)
+    ic = Image.new("RGBA", (28 * SS, 28 * SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ic)
+    for i, hgt in enumerate((5, 10, 16, 8, 12, 4)):
+        x0 = (3 + 4 * i) * SS
+        d.rectangle([x0, (14 - hgt / 2) * SS, x0 + 2 * SS, (14 + hgt / 2) * SS], fill=CYAN + (255,))
+    down(ic, (28, 28)).save(out / "kg_ic_wav.png", optimize=True)
+    for nm, bw, icon in (("up", 120, None), ("pgup", 64, "prev"), ("pgdn", 64, "next"), ("hear", 130, None),
+                         ("load", 220, None)):
+        button(out / ("kg_bb_%s_off.png" % nm), bw, 48, nm == "load", r=10, icon=icon)
+        button(out / ("kg_bb_%s_on.png" % nm), bw, 48, True, col=AMBER_HI if nm == "load" else AMBER, r=10, icon=icon)
     for nm, bw, icon in (("prev", 52, "prev"), ("next", 52, "next"), ("hear", 120, None), ("all", 158, None),
                          ("reset", 112, None), ("close", 52, "close")):
         button(out / ("kg_eb_%s_off.png" % nm), bw, 32, False, r=8, icon=icon)
@@ -760,8 +792,10 @@ def status_bar(pg, more, pidx):
                                            "Parameter %d" % pidx("Play Step")), "470 606 120 22"))
     ch.append(entry("slice", "Label", label("Value", style(15, AMB_T, "left verticallyCentred", "Bold"),
                                             "Parameter %d" % pidx("Play Slice")), "590 606 140 22"))
+    ch.append(entry("info", "Label", label("Value", style(14, CYA_T, "left verticallyCentred", "Bold", case="Original"),
+                                           "Parameter %d" % pidx("Browse Info")), "740 606 260 22"))
     if more:
-        ch.append(text_entry("hint", "F%d AGAIN: NEXT PAGE" % (pg["fk"] + 1), "960 606 300 22", 14, FAINT,
+        ch.append(text_entry("hint", "F%d AGAIN: NEXT PAGE" % (pg["fk"] + 1), "1010 606 250 22", 14, FAINT,
                              "right verticallyCentred", "Bold"))
     return ch
 
@@ -818,6 +852,8 @@ def extra_panel(kind, pidx):
                                                pidx("Loop Info")), "32 48 420 30"))
         ch.append(entry("held", "Label", label("Value", style(19, CYA_T, "right verticallyCentred", "Bold", case="Original"),
                                                "Parameter %d" % hp), "700 48 180 30"))
+        ch.append(entry("lplay", "Label", label("Value", style(15, AMB_T, "left verticallyCentred", "Bold"),
+                                                "Parameter %d" % pidx("Loop Play")), "470 48 200 30"))
         ch.append(entry("step", "Label", label("Value", style(19, MUTED, "right verticallyCentred", "Bold"),
                                                "Parameter %d" % pidx("Play Step")), "890 48 120 30"))
         ch.append(entry("slice", "Label", label("Value", style(21, TEXT, "right verticallyCentred", "Bold", case="Original"),
@@ -855,6 +891,39 @@ def extra_panel(kind, pidx):
                                             ("offImage", "kg_eb_next_off.png"), ("buttonId", 1), ("numButtonsInGroup", 1),
                                             ("handleName", "Parameter %d" % pidx("Next Slice")),
                                             ("gestureBehaviour", "Instant")), "614 470 52 32", inval=inval))
+        return ch
+    if kind == "browser":
+        # the folder's rows (a touch: selected; again: open / load), the folder, the last message; UP, the pages, HEAR, LOAD
+        hi, rt = pidx("Browse Hi"), pidx("Browse Row")
+        ch.append(entry("panel", "Image", image("kg_browser.png"), "13 44 940 560"))
+        ch.append(entry("path", "Label", label("Value", style(17, MUTED, weight="Bold", case="Original"),
+                                               "Parameter %d" % pidx("Browse Path")), "32 48 520 34"))
+        ch.append(entry("info", "Label", label("Value", style(16, CYA_T, "right verticallyCentred", "Bold", case="Original"),
+                                               "Parameter %d" % pidx("Browse Info")), "560 48 376 34"))
+        for r in range(10):
+            y = 90 + 44 * r
+            rect = "23 %d 920 42" % y
+            ch.append(entry("sel", "Image", image("kg_brrow_sel.png"), rect, inval=when(r + 1, 11, hi)))
+            kd = pidx("Browse Kind %d" % (r + 1))
+            ch.append(entry("dir", "Image", image("kg_ic_dir.png"), "36 %d 28 28" % (y + 7), inval=when(1, 3, kd)))
+            ch.append(entry("wav", "Image", image("kg_ic_wav.png"), "36 %d 28 28" % (y + 7), inval=when(2, 3, kd)))
+            ch.append(entry("name", "Label", label("Value", style(19, TEXT, weight="SemiBold", case="Original"),
+                                                   "Parameter %d" % pidx("Browse %d" % (r + 1))), "76 %d 860 42" % y))
+            ch.append(radio("row", "kg_none_row.png", "kg_none_row.png", r + 1, 11, rt, rect))
+        x = 23
+        for nm, param, bw, txt in (("up", "Folder Up", 120, "UP"), ("pgup", "Page Up", 64, None),
+                                   ("pgdn", "Page Down", 64, None), ("hear", "Hear File", 130, "HEAR"),
+                                   ("load", "Load", 220, "OPEN / LOAD")):
+            ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_bb_%s_on.png" % nm),
+                                            ("offImage", "kg_bb_%s_off.png" % nm), ("buttonId", 1), ("numButtonsInGroup", 1),
+                                            ("handleName", "Parameter %d" % pidx(param)), ("gestureBehaviour", "Instant")),
+                            "%d 546 %d 48" % (x, bw)))
+            if txt:
+                ch.append(text_entry(nm, txt, "%d 546 %d 48" % (x, bw), 18, DARK_T if nm == "load" else TEXT,
+                                     "horizontallyCentred verticallyCentred", "Bold"))
+            x += bw + 10
+        ch.append(entry("page", "Label", label("Value", style(15, FAINT, "right verticallyCentred", "Bold"),
+                                               "Parameter %d" % pidx("Browse Page")), "650 546 290 48"))
         return ch
     if kind == "setuphelp":
         ch.append(entry("panel", "Image", image("kg_panel_wide.png"), "23 497 1238 107"))
@@ -939,8 +1008,9 @@ def extra_panel(kind, pidx):
             row, colm = n // 4, n % 4
             ch.append(text_entry("pc", "A%02d %s" % (n + 1, s), "%d %d 220 30" % (370 + colm * 220, y + row * 34), 17, TEXT))
         y += 4 * 34 + 10
-        for s in ["MPC PLAYING: THE BREAK FOLLOWS ITS TEMPO AND ITS BARS", "MPC STOPPED: BANKS B AND C PLAY THE SLICES FREE",
-                  "TOUCH A SLICE ON F1 > LOOP: ITS OWN EFFECT AND PAD"]:
+        for s in ["LOOP PLAY WITH MPC: THE LOOP FOLLOWS THE MPC'S TEMPO AND BARS",
+                  "PADS ONLY: THE MPC'S SEQUENCE PLAYS THE SLICES (REC THE PADS)",
+                  "HOLD A SLICE PAD: ITS SETTINGS ON F1 > LOOP"]:
             ch.append(text_entry("tip", s, "370 %d 860 30" % y, 18))
             y += 32
     return ch

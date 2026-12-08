@@ -7,19 +7,20 @@ INSTALLATION
 2. Mettre le support dans la MPC, puis Menu > Preferences > Plugins : activer les plugins VST
    et faire un nouveau scan (ou redémarrer la MPC).
 3. Nouvelle piste Plugin > OMNIPOTARD > K-GLITCH.
-4. Lancer la lecture de la MPC : le break suit son tempo et ses mesures.
+4. Lancer la lecture de la MPC : le break suit son tempo et ses mesures (LOOP PLAY : WITH MPC, voir plus bas).
 
 LES PADS (n'importe quel canal MIDI de la piste)
   Banque A : 1-11 les effets des pads (ROLL 1/8, 1/16, 1/32, REVERSE, FREEZE, HALF, VINYL, GATE, RANDOM,
              FILTER, DUB), 12-15 KICK, SNARE, HAT, CLAP, 16 KILL (le break coupé tant que tenu).
   Banque B : les slices 1 à 16 du break.
   Banque C : les slices 17 à 32.
+  Banque D : D01 joue la loop tant qu'il est tenu (LOOP PLAY : D01 GATE).
   Banque E : les 16 GLITCH de la banque choisie (CHOP / DESTROY / BEAT), tenus.
-  (Banque D : rien.)
+  Les pads B et C suivent la vélocité (VELOCITY, dans F1 CHOP > SETUP).
 
 L'ÉCRAN
   Touches F1 à F8 : CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ.
-  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, SETUP, ORD 1-16, ORD 17-32, STEP FX,
+  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, SAMPLE, SETUP, ORD 1-16, ORD 17-32, STEP FX,
   FX BANK B, FX BANK C, MAP). En bas de chaque page : la loop, le pas et la slice joués.
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
@@ -64,17 +65,39 @@ CHOPPER UNE LOOP (F1 CHOP)
     VERB, VERB +, QUIET, GHOST (CUSTOM : réglée dans l'éditeur de slice). La case du pad joué s'allume.
   UN EFFET PAR PAS : STEP FX, le glitch joué à chacun des 16 pas (les mêmes que GLITCH > STEPS).
   MAP : le plan des pads.
+
+ENREGISTRER LE CHOP DANS LE SÉQUENCEUR DE LA MPC (F1 CHOP > SETUP, LOOP PLAY)
+  WITH MPC   la loop (et son ordre) joue dès que la MPC joue : c'est la loop qui fait le morceau.
+  PADS ONLY  la loop ne joue jamais toute seule : seuls les pads B et C (et A, D, E) sonnent. Mettez la MPC en
+             REC (ou OVERDUB) + PLAY et jouez vos slices sur les pads : la MPC enregistre vos notes dans la
+             séquence, comme pour un chop de programme drum, et les rejoue ensuite (quantize, 16 levels, note
+             repeat, éditeur de notes : tout marche). Pas de calage : une slice part à l'instant de la note.
+  D01 GATE   la loop joue, calée sur les mesures de la MPC, tant que le pad D01 est tenu : enregistrez une
+             seule note D01 longue sur les mesures voulues, la séquence lance et coupe votre chop.
+  EXPORT MIDI : votre chop tel qu'il joue (l'ordre, ou les slices de la loop) en fichier .mid, une note par slice
+    (B01 = la slice 1), au tempo de la MPC, dans K-GLITCH/Exports sur le support. Chargez-le avec le navigateur
+    de la MPC : il devient une séquence ; mettez sa piste sur le programme K-GLITCH en PADS ONLY.
+    (Une VST ne peut pas écrire directement dans la séquence : la MPC ignore les notes qu'un plugin envoie.
+    Les pas REV sont exportés à l'endroit : mettez PAD MODE sur REVERSE pour cette slice.)
+  EXPORT SLICES : chaque slice en .wav (B01, B02 ...) dans K-GLITCH/Exports/<loop> SLICES, à charger dans un
+    programme drum de la MPC si vous voulez.
   Exemple : charger sa loop (USER BREAK), SLICES 16, CHOP REC sur MPC REC, lancer l'enregistrement de la MPC
   et jouer les pads B ; écouter ; FX BANK B : GHOST sur les slices de charleston, ECHO + sur la dernière caisse.
 
 VOS PROPRES SONS (fichiers .wav)
-  Sur la carte SD ou la clé USB, à la racine (à côté du dossier "VST2 Plugins") :
-    K-GLITCH/Breaks/    vos breaks (16 au plus)
-    K-GLITCH/Samples/   vos sons pour la snare, le hat et le clap (16 au plus, 4 s au plus chacun)
+  F1 CHOP > SAMPLE : un navigateur dans le plugin. En haut, les supports (K-GLITCH, le support du plugin, chaque
+    carte SD, clé USB et le disque interne de la MPC). Touchez une ligne : elle est choisie (AUTO HEAR : vous
+    l'entendez) ; touchez-la encore, ou OPEN / LOAD : le dossier s'ouvre, ou le .wav est chargé. UP : le dossier
+    du dessus. < > : la page d'avant, d'après. HEAR : écouter le fichier. Le potard BROWSE (Q-Link) fait défiler.
+    LOAD TO : BREAK (votre loop, elle joue aussitôt, USER BREAK passe dessus), ou SNARE, HAT, CLAP (le son de cette
+    drum). Rien à recharger : le fichier est lu pendant que la MPC joue.
+    32 places pour les loops et 32 pour les sons ; le projet garde le chemin de chaque fichier et les recharge.
+  Au chargement du plugin, ces dossiers remplissent aussi les places (à la racine, à côté de "VST2 Plugins") :
+    K-GLITCH/Breaks/    vos breaks
+    K-GLITCH/Samples/   vos sons pour la snare, le hat et le clap (4 s au plus chacun)
   (Ou dans le dossier du plugin : Content/User Breaks et Content/User Samples. Mais ce dossier est remplacé
   à chaque mise à jour du plugin ; K-GLITCH/ à la racine, lui, est gardé.)
-  Les fichiers sont lus au chargement du plugin : après en avoir ajouté, recharger le plugin.
-  F2 MAIN, rappuyer deux fois : la page USER (ou F1 CHOP > LOOP pour USER BREAK).
+  F2 MAIN, rappuyer deux fois : la page USER (ou F1 CHOP > SETUP pour USER BREAK).
     USER BREAK : votre break à la place de celui de la banque (OFF : retour à la banque).
       Une boucle propre de 1, 2 ou 4 mesures. Mettez le tempo dans le nom, par exemple "AMEN 172.wav" :
       la loop est alors calée exactement sur ce tempo. Sans nombre, le tempo est déduit de la durée
@@ -97,19 +120,27 @@ INSTALL
    (or restart the MPC).
 3. New Plugin track > OMNIPOTARD > K-GLITCH. Press play: the break follows the MPC's tempo and bars.
 
-PADS: bank A 1-11 performance pads, 12-15 kick snare hat clap, 16 KILL; B slices 1-16; C slices 17-32;
-E the 16 GLITCH effects (held). Screen: F1-F8 CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ; the same F key again the
-next sub-page; the Q-Links follow the page shown.
+PADS: bank A 1-11 performance pads, 12-15 kick snare hat clap, 16 KILL; B slices 1-16; C slices 17-32 (velocity
+sensitive); D01 the loop while held (LOOP PLAY D01 GATE); E the 16 GLITCH effects (held). Screen: F1-F8 CHOP, MAIN,
+GLITCH, BREAK, FX, KICK, DRUMS, SEQ; the same F key again the next sub-page; the Q-Links follow the page shown.
 F1 CHOP: LOOP shows tempo, bars, slices, the pad held, the step and the slice playing with its pad, a cell per slice
 named as its pad (B01-C16), the wave coloured as the FM-1's RGB strip (lows red, mids green, highs blue; the slice
-playing white, the one edited amber) with its playhead; SETUP: SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut
-the loop. ORD 1-32: the slice each step plays
-(-- its own, REST, 1-32, 1-32 REV), ORDER ON, ORD RANDOM / UNDO / CLEAR. CHOP REC (MPC REC: while the MPC records;
-ALWAYS: while it plays) writes the pads of banks B and C you hit into the order. FX BANK B / C: an effect for each
-pad's slice. Hold a slice's pad (or touch it on the wave): the editor under the wave on that slice, on the Q-Links
-while held: Q9-12 its effect, amount, tone, level; Q5-8 its own filter (LO-PASS, HI-PASS, BAND; cutoff, resonance)
-and preset; Q1-4 its pad's repeat length, pitch, mode (REVERSE: played backwards), decay; hear, copy to all, reset. STEP FX: the glitch on each of 16 steps. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at
-the drive's root (16 each, read when the plugin loads; the loop's tempo in its name, "AMEN 172.wav", sets its exact
-length). One K-GLITCH at a time.
+playing white, the one edited amber) with its playhead. Hold a slice's pad (or touch it on the wave): the editor
+under the wave on that slice, on the Q-Links while held: Q9-12 its effect, amount, tone, level; Q5-8 its own filter
+(LO-PASS, HI-PASS, BAND; cutoff, resonance) and preset; Q1-4 its pad's repeat length, pitch, mode (REVERSE: played
+backwards), decay; hear, copy to all, reset.
+SAMPLE: a file browser (the drives, their folders and .wav files): touch a row, touch it again (or OPEN / LOAD) to
+open a folder or load the file, as the BREAK (played at once) or the SNARE, HAT or CLAP one-shot; HEAR, AUTO HEAR, UP,
+pages, the BROWSE knob. 32 places for loops and 32 for one-shots; a project keeps their files' paths and loads them
+again. K-GLITCH/Breaks and K-GLITCH/Samples at the drive's root also fill them when the plugin loads ("AMEN 172.wav":
+the tempo in the name sets the loop's exact length).
+SETUP: SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut the loop; ORDER ON, CHOP REC, ORD RANDOM / UNDO / CLEAR;
+LOOP PLAY: WITH MPC (the loop plays whenever the MPC plays), PADS ONLY (it never plays by itself: put the MPC in REC
++ PLAY and play the slices on pads B and C, the MPC records the notes into its sequence and plays them back), D01
+GATE (the loop, in time, while D01 is held: one long note in the sequence); VELOCITY; EXPORT MIDI (the chop as it
+plays, one note a slice, at the MPC's tempo, into K-GLITCH/Exports: load the .mid in the MPC as a sequence; a VST
+cannot write into the MPC's sequence itself, the MPC drops a plugin's MIDI out); EXPORT SLICES (each slice a .wav).
+ORD 1-32: the slice each step plays (-- its own, REST, 1-32, 1-32 REV). FX BANK B / C: an effect for each pad's
+slice. STEP FX: the glitch on each of 16 steps. One K-GLITCH at a time.
 
 Licence MPL-2.0 (K-GLITCH), MIT (the MPC Plugin SDK framework). https://github.com/Guizmoh/K-Glitch

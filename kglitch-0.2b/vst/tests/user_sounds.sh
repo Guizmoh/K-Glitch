@@ -3,8 +3,10 @@
 # K-GLITCH for MPC: the player's own breaks and samples (vst/tests/user_sounds.cpp), then CHOP (vst/tests/chop.cpp). Run after vst/build_vst.sh native.
 set -e
 cd "$(dirname "$0")/../.."
-T=vst/build/utest
-rm -rf "$T"
+R=vst/build/utest                         # (a drive: the plugin in VST2 Plugins, a folder of loops for the SAMPLE page)
+T="$R/VST2 Plugins/K-GLITCH"
+rm -rf "$R"
+mkdir -p "$R/Loops"
 mkdir -p "$T/Content/User Breaks" "$T/Content/User Samples"
 cp vst/plugin.json "$T/plugin.json"
 cp vst/build/breaks.bank "$T/Content/breaks.bank"
@@ -29,6 +31,11 @@ for k in range(16):
 st = []
 for v in x: st += [v * 0.7, v * 0.7]
 write(t + "/Content/User Breaks/my_loop-170.wav", st, rate, 2)
+# for the SAMPLE page: a 1-bar loop at 172 BPM and a clap, in a folder of the drive
+r2, n2 = 44100, int(round(4 * 60 / 172.0 * 44100))
+write(t + "/../../Loops/dnb loop 172.wav", [0.5 * math.sin(2 * math.pi * 80 * i / r2) * math.exp(-(i % (n2 // 4)) / r2 * 10) +
+      0.2 * random.uniform(-1, 1) * math.exp(-(i % (n2 // 8)) / r2 * 40) for i in range(n2)], r2)
+write(t + "/../../Loops/clap one.wav", [random.uniform(-1, 1) * math.exp(-i / 22050 * 20) for i in range(6000)], 22050)
 # a snare one-shot: a 200 Hz tone and noise, 300 ms at 22.05 kHz
 r = 22050
 write(t + "/Content/User Samples/my snare.wav",

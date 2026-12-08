@@ -89,15 +89,15 @@ int main(int argc, char** argv)
 
     int ub = param("User Break"), sn = param("Snare Smp"), bl = param("Break Lvl"), kv = param("Kick Vol");
     const std::string want = argc > 2 ? argv[2] : "";
-    fx->setParameter(fx, ub, 1.0f / 16.0f);
+    fx->setParameter(fx, ub, 1.0f / 32.0f);
     check(display(ub) == want, ("User Break 1 is the file: " + display(ub)).c_str());
-    fx->setParameter(fx, sn, 1.0f / 16.0f);
+    fx->setParameter(fx, sn, 1.0f / 32.0f);
     check(display(sn) == "MY SNARE", ("Snare Smp 1 is the file: " + display(sn)).c_str());
     fx->setParameter(fx, sn, 0.0f);
 
     fx->setParameter(fx, ub, 0.0f);
     std::vector<float> bank = render(3.0);
-    fx->setParameter(fx, ub, 1.0f / 16.0f);
+    fx->setParameter(fx, ub, 1.0f / 32.0f);
     std::vector<float> mine = render(3.0);
     std::printf("      bank break RMS %.4f, own break RMS %.4f, apart %.4f\n", rms(bank), rms(mine), diff(bank, mine));
     check(rms(mine) > 0.01, "the own break plays");
@@ -108,7 +108,7 @@ int main(int argc, char** argv)
     for (int s = 1; s <= 16; ++s) fx->setParameter(fx, param(("S " + std::to_string(s)).c_str()), 1.0f);
     fx->setParameter(fx, sn, 0.0f);
     std::vector<float> synth = render(2.0);
-    fx->setParameter(fx, sn, 1.0f / 16.0f);
+    fx->setParameter(fx, sn, 1.0f / 32.0f);
     std::vector<float> smp = render(2.0);
     std::printf("      synth snare RMS %.4f, own snare RMS %.4f, apart %.4f\n", rms(synth), rms(smp), diff(synth, smp));
     check(rms(smp) > 0.005, "the own snare sample is heard");

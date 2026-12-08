@@ -31,6 +31,12 @@
 #include "dsp/wav.h"
 
 #include <dirent.h>
+#include <sys/stat.h>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -58,7 +64,7 @@ constexpr int kLaneSteps = 16;
 constexpr int kLimLA = 64;                        // the output limiter's look-ahead (app.c LIM_LA)
 
 constexpr int NOTE_PAD = 37, NOTE_KICK = 48, NOTE_SNARE = 49, NOTE_HAT = 50, NOTE_CLAP = 51, NOTE_KILL = 52,
-              NOTE_SLICE_A = 53, NOTE_SLICE_B = 69, NOTE_GLITCH = 101;   // (the player's choice: A, B and C, then E)
+              NOTE_SLICE_A = 53, NOTE_SLICE_B = 69, NOTE_GATE = 85, NOTE_GLITCH = 101;   // (the player's choice: A, B and C, then E)
 
 const char* const SOUND_NAME[3] = {"LOAF", "CHOPPAH", "RAW"};
 const char* const KGQ_NAME[KGQ_N] = {"ALWAYS", "1:2", "2:2", "1:3", "2:3", "3:3", "1:4", "2:4", "3:4", "4:4",
@@ -220,8 +226,11 @@ struct UserSample
     std::string name;
 };
 
-constexpr int kUserSlots = 16;           // the player's breaks and samples: at most 16 of each (the choices' count is fixed)
+constexpr int kUserSlots = 32;           // the player's breaks and samples: 32 places each (the choices' count is fixed),
+                                         // filled from K-GLITCH/Breaks and /Samples at load, then from the SAMPLE page
 constexpr double kUserBreakMaxSec = 30.0, kUserSampleMaxSec = 4.0;
+constexpr int kRows = 10, kBrMax = 4000;  // the SAMPLE page: ten rows a page, 4000 entries a folder at most
+constexpr int kShown = kWaveCols + 16 + 2 * kRows;
 
 // The .wav files of a folder, sorted by name.
 std::vector<std::string> listWavs(const std::string& dir)
@@ -239,6 +248,87 @@ std::vector<std::string> listWavs(const std::string& dir)
     closedir(d);
     std::sort(v.begin(), v.end());
     return v;
+}
+
+// The drive the plugin is on (the folder holding "VST2 Plugins"), "" if not found; its K-GLITCH folder
+std::string driveRoot()
+{
+    const std::string& pf = mpc::pluginFolder();
+    size_t a = pf.find_last_of('/');
+    size_t b = a == std::string::npos || a == 0 ? std::string::npos : pf.find_last_of('/', a - 1);
+    return b == std::string::npos ? std::string() : pf.substr(0, b);
+}
+std::string kgDir()
+{
+    std::string r = driveRoot();
+    return r.empty() ? mpc::contentFolder() : r + "/K-GLITCH";
+}
+bool isDir(const std::string& p)
+{
+    struct stat st;
+    return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+bool exists(const std::string& p)
+{
+    struct stat st;
+    return stat(p.c_str(), &st) == 0;
+}
+bool makeDirs(const std::string& p)
+{
+    for (size_t i = 1; i <= p.size(); ++i)
+        if (i == p.size() || p[i] == '/') {
+            std::string d = p.substr(0, i);
+            if (!isDir(d) && mkdir(d.c_str(), 0775) != 0 && !isDir(d)) return false;
+        }
+    return true;
+}
+std::string baseName(const std::string& p)
+{
+    size_t a = p.find_last_of('/');
+    return a == std::string::npos ? p : p.substr(a + 1);
+}
+bool wavName(const std::string& n)
+{
+    if (n.size() < 5) return false;
+    std::string x = n.substr(n.size() - 4);
+    for (char& c : x) c = (char)std::tolower((unsigned char)c);
+    return x == ".wav";
+}
+// A file name of the plugin's own: letters, digits, spaces and - _ ( ) . only
+std::string safeName(const std::string& n)
+{
+    std::string o;
+    for (char c : n) o += std::isalnum((unsigned char)c) || c == ' ' || c == '-' || c == '_' || c == '(' || c == ')' ||
+                             c == '.' ? c : '_';
+    return o.empty() ? std::string("K-GLITCH") : o;
+}
+// path + ext, or path (2) + ext ... : never over a file already there
+std::string freePath(const std::string& stem, const std::string& ext)
+{
+    std::string p = stem + ext;
+    for (int k = 2; exists(p) && k < 1000; ++k) p = stem + " (" + std::to_string(k) + ")" + ext;
+    return p;
+}
+bool writeWav16(const std::string& path, const int16_t* x, size_t n, uint32_t rate)
+{
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    auto u32 = [&](uint32_t v) { uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)}; std::fwrite(b, 1, 4, f); };
+    auto u16 = [&](uint16_t v) { uint8_t b[2] = {(uint8_t)v, (uint8_t)(v >> 8)}; std::fwrite(b, 1, 2, f); };
+    std::fwrite("RIFF", 1, 4, f);
+    u32((uint32_t)(36 + n * 2));
+    std::fwrite("WAVEfmt ", 1, 8, f);
+    u32(16);
+    u16(1);
+    u16(1);
+    u32(rate);
+    u32(rate * 2u);
+    u16(2);
+    u16(16);
+    std::fwrite("data", 1, 4, f);
+    u32((uint32_t)(n * 2));
+    for (size_t i = 0; i < n; ++i) u16((uint16_t)x[i]);
+    return std::fclose(f) == 0;
 }
 
 // The folders the player's sounds are read from: K-GLITCH/<what> at the root of the drive the plugin is on (next to
@@ -343,6 +433,99 @@ std::vector<uint8_t> adpcmEncode(const std::vector<int16_t>& x)
     return out;
 }
 
+void finishBreak(Break& b);
+// A loop of the player's made ready to play: read, trimmed, its tempo (from its name, or the bars that give a break's
+// tempo), its level, its cuts (every SLICES and CHOP MODE), its wave and colours. Any thread (it touches nothing shared).
+bool buildUserBreak(const std::string& f, Break& b)
+{
+    std::vector<float> x;
+    uint32_t rate = 0;
+    if (!readMono(f, kUserBreakMaxSec, x, rate)) return false;
+    double nb = bpmFromName(f), bpm = 0.0;
+    {                                    // digital silence (nothing above 16-bit dither) at the start out, and at
+        size_t a = 0, z = x.size();      // the end without a tempo in the name (with one, the length follows it)
+        const float th = 2.0f / 32768.0f;
+        while (a < z && std::fabs(x[a]) < th) ++a;
+        if (nb <= 0.0)
+            while (z > a && std::fabs(x[z - 1]) < th) --z;
+        if (z > a + 64 && (a > 0 || z < x.size())) x = std::vector<float>(x.begin() + (long)a, x.begin() + (long)z);
+    }
+    double dur = (double)x.size() / rate;
+    int bars = 2;
+    if (nb > 0.0) {                      // the name's tempo: the bars it makes, the loop exactly that long
+        bars = (int)std::lround(nb * dur / 240.0);
+        bars = bars < 1 ? 1 : bars > 4 ? 4 : bars;
+        size_t want = (size_t)std::lround(bars * 240.0 / nb * rate);
+        if (want > 64) x.resize(want, 0.0f);
+        dur = (double)x.size() / rate;
+    } else {                             // none: the one of 2, 1, 4 bars that gives a break's tempo
+        for (int t : {2, 1, 4})
+            if (t * 240.0 / dur >= 85.0 && t * 240.0 / dur <= 190.0) { bars = t; break; }
+    }
+    bpm = bars * 240.0 / dur;            // the loop's own tempo, exactly its length
+    if (bpm < 40.0 || bpm > 300.0) return false;
+    double rms = 0.0, peak = 0.0;        // its level: about the bank's (RMS -14 dBFS), never clipped
+    for (float v : x) { rms += (double)v * v; peak = std::max(peak, (double)std::fabs(v)); }
+    rms = std::sqrt(rms / (double)x.size());
+    if (peak < 1e-4) return false;
+    double g = rms > 1e-6 ? 0.2 / rms : 1.0;
+    g = std::min(g, 8.0);
+    g = std::min(g, 0.98 / peak);
+    b = Break();
+    b.pcm.resize(x.size());
+    for (size_t i = 0; i < x.size(); ++i) b.pcm[i] = (int16_t)std::lround(std::max(-1.0, std::min(1.0, x[i] * g)) * 32767.0);
+    b.b.len = (uint32_t)x.size();
+    b.b.rate = rate;
+    b.b.bpm_x100 = (uint32_t)std::lround(bpm * 100.0);
+    b.b.bars = (uint32_t)bars;
+    b.b.nslices = (uint32_t)std::min(16 * bars, (int)BRK_MAX_SLICES);   // on an even grid, as the bank's
+    for (uint32_t k = 0; k <= b.b.nslices; ++k) b.b.slice[k] = (uint32_t)((uint64_t)b.b.len * k / b.b.nslices);
+    b.b.split = 0u;
+    std::string nm = shortName(f);
+    std::memset(b.b.name, 0, sizeof b.b.name);
+    std::memcpy(b.b.name, nm.data(), std::min(nm.size(), (size_t)12));
+    finishBreak(b);
+    return true;
+}
+// Its cuts, its wave and colours (the bank's too). Its PCM never moves after this (the cuts point into it).
+void finishBreak(Break& b)
+{
+    b.b.pcm = b.pcm.data();
+    brk_auto_roles(&b.b);                 // its Slice Map (kick, snare, hat), for CHAOS
+    uint32_t hop = std::max(64u, b.b.rate / 200u);   // (5 ms)
+    std::vector<float> ons = onsets(b.pcm, hop);
+    for (int m = 0; m < 2; ++m)
+        for (int c = 0; c < kChops; ++c) cutLoop(b, CHOP_N[c], m == 1, ons, hop, b.var[m][c]);
+    float pk = 1.0f;
+    for (int c = 0; c < kWaveCols; ++c) {
+        size_t a = b.pcm.size() * (size_t)c / kWaveCols, z = b.pcm.size() * (size_t)(c + 1) / kWaveCols;
+        int m = 0;
+        for (size_t i = a; i < z; ++i) m = std::max(m, std::abs((int)b.pcm[i]));
+        b.wave[c] = (float)m;
+        pk = std::max(pk, (float)m);
+    }
+    for (float& w : b.wave) w /= pk;
+    waveHues(b);
+}
+// A one-shot of the player's for a drum, its peak at -1 dBFS
+bool buildUserSample(const std::string& f, UserSample& s)
+{
+    std::vector<float> x;
+    uint32_t rate = 0;
+    if (!readMono(f, kUserSampleMaxSec, x, rate)) return false;
+    double peak = 0.0;
+    for (float v : x) peak = std::max(peak, (double)std::fabs(v));
+    if (peak < 1e-4) return false;
+    double g = 0.89 / peak;
+    std::vector<int16_t> p(x.size());
+    for (size_t i = 0; i < x.size(); ++i) p[i] = (int16_t)std::lround(x[i] * g * 32767.0);
+    s.adpcm = adpcmEncode(p);
+    s.len = (uint32_t)p.size();
+    s.rate = rate;
+    s.name = shortName(f);
+    return true;
+}
+
 // The engine's globals belong to one instance at a time.
 std::atomic<void*> g_owner{nullptr};
 
@@ -373,10 +556,15 @@ public:
         loadUser();
         declareParams();
         captureKickPresets();
+        std::fill(shown_, shown_ + kShown, -1);
+        for (auto& c : smpCur_) c.store(-1);
+        if (owner_) worker_ = std::thread([this] { work(); });   // the SAMPLE page's files, the exports
     }
 
     ~KGlitch() override
     {
+        quit_.store(true);
+        if (worker_.joinable()) worker_.join();
         if (owner_) g_owner.store(nullptr);
     }
 
@@ -404,6 +592,8 @@ public:
     // what CHOP shows, written by the plugin (read only, never saved as anything that matters): first..last in a row
     int pEdit, pWaveTouch, pSlPre, pSlFx, pSlAmt, pSlTone, pSlLvl, pSlLen, pSlPitch, pSlMode, pSlDecay;
     int pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset, pSlFilt, pSlCut, pSlRes;
+    int pLoopPlay, pVel, pBrSel, pBrRowT, pBrOpen, pBrUp, pBrHear, pBrPgUp, pBrPgDn, pBrTo, pBrAuto, pExpMidi, pExpSl;
+    int pBrPath, pBrInfo, pBrPage, pBrHi, pBrRow[10], pBrKind[10];
     int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pSlCount, pHeld, pWave[kWaveCols];
     int pDispFirst = -1, pDispLast = -2;
 
@@ -575,11 +765,11 @@ public:
                                                 false));
             }
         pSeqOn = addParam(boolParam("seqon", "Drum Seq", true));
-        // USER: the player's own breaks and one-shots (16 places each, OFF first; their names as found at load)
+        // USER: the player's own breaks and one-shots (32 places each, OFF first; their names as loaded: formatValue)
         std::vector<std::string> ub{"OFF"}, us{"OFF"};
         for (int i = 0; i < kUserSlots; ++i) {
-            ub.push_back(i < nUser_ ? std::string(breaks_[(size_t)(nBank_ + i)].b.name) : "EMPTY " + std::to_string(i + 1));
-            us.push_back(i < (int)smps_.size() ? smps_[(size_t)i].name : "EMPTY " + std::to_string(i + 1));
+            ub.push_back("USER " + std::to_string(i + 1));
+            us.push_back("USER " + std::to_string(i + 1));
         }
         pUserBrk = addParam(choiceParam("ubrk", "User Break", ub, 0));
         static const char* const SMP_NAME[3] = {"Snare Smp", "Hat Smp", "Clap Smp"};
@@ -600,6 +790,10 @@ public:
         pOrdRnd = addParam(boolParam("ordrnd", "Ord Random", false));
         pOrdUndo = addParam(boolParam("ordundo", "Ord Undo", false));
         pOrdClear = addParam(boolParam("ordclr", "Ord Clear", false));
+        // how the loop plays when the MPC plays: with it (the loop, its order), never (the pads alone: the MPC's sequence
+        // plays the slices), or while pad D01 is held (one note in the MPC's sequence plays the chop in time)
+        pLoopPlay = addParam(choiceParam("loopplay", "Loop Play", {"WITH MPC", "PADS ONLY", "D01 GATE"}, 0));
+        pVel = addParam(boolParam("slvel", "Velocity", true));   // the pads' velocity on the slices they play
         std::vector<std::string> padFxChoices = names(PADFX_NAME, kPadFx);
         padFxChoices.push_back("CUSTOM");
         std::vector<std::string> oc{"--", "REST"};
@@ -636,6 +830,18 @@ public:
             pSlFilt = ui(choiceParam("slfilt", "Slice Filter", names(BRK_SLF_NAME, BRK_SLF), 0));
             pSlCut = ui(intParam("slcut", "Slice Cutoff", 0, 100, 60));
             pSlRes = ui(intParam("slres", "Slice Res", 0, 100, 20, "%"));
+            // the SAMPLE page: a file browser over the drives (a .wav loaded as a break or a drum's one-shot), the exports
+            pBrSel = ui(intParam("brsel", "Browse", 0, kBrMax - 1, 0));
+            pBrRowT = ui(intParam("brrow", "Browse Row", 0, kRows, 0));
+            pBrOpen = ui(boolParam("bropen", "Load", false));
+            pBrUp = ui(boolParam("brup", "Folder Up", false));
+            pBrHear = ui(boolParam("brhear", "Hear File", false));
+            pBrPgUp = ui(boolParam("brpgup", "Page Up", false));
+            pBrPgDn = ui(boolParam("brpgdn", "Page Down", false));
+            pBrTo = ui(choiceParam("brto", "Load To", {"BREAK", "SNARE", "HAT", "CLAP"}, 0));
+            pBrAuto = ui(boolParam("brauto", "Auto Hear", true));
+            pExpMidi = ui(boolParam("expmidi", "Export MIDI", false));
+            pExpSl = ui(boolParam("expsl", "Export Slices", false));
         }
         // the display (last, so nothing saved moves when it grows)
         auto ro = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -650,7 +856,16 @@ public:
         for (int c = 0; c < kWaveCols; ++c)
             pWave[c] = ro(intParam(("wave" + std::to_string(c + 1)).c_str(), ("Wave " + std::to_string(c + 1)).c_str(), 0,
                                    kWaveColours * kWaveLv - 1, 0));
-        pDispLast = pWave[kWaveCols - 1];
+        pBrPath = ro(intParam("brpath", "Browse Path", 0, 999, 0));
+        pBrInfo = ro(intParam("brinfo", "Browse Info", 0, 999, 0));
+        pBrPage = ro(intParam("brpage", "Browse Page", 0, 999, 0));
+        pBrHi = ro(intParam("brhi", "Browse Hi", 0, kRows, 0));
+        for (int r = 0; r < kRows; ++r) {
+            std::string n = std::to_string(r + 1);
+            pBrRow[r] = ro(intParam(("brrow" + n + "t").c_str(), ("Browse " + n).c_str(), 0, 999, 0));
+            pBrKind[r] = ro(intParam(("brkind" + n).c_str(), ("Browse Kind " + n).c_str(), 0, 2, 0));
+        }
+        pDispLast = pBrKind[kRows - 1];
         int st = !owner_ ? 1 : nBank_ == 0 ? 2 : 0;
         set(pStatus, (float)st);
     }
@@ -665,6 +880,7 @@ public:
         if ((index == pOrdRnd || index == pOrdUndo || index == pOrdClear) && plain >= 0.5f)
             ordCmd_.store(index == pOrdClear ? 1 : index == pOrdUndo ? 2 : 3, std::memory_order_release);
         int v = (int)std::lround(plain);
+        if (browseChanged(index, v)) return;
         if (sliceChanged(index, v)) return;
         if (index == pKickPre && v != kickPreSeen_) {
             kickPreSeen_ = v;
@@ -707,6 +923,449 @@ public:
             laneCmd_.store(index == pLaneClear ? 1 : index == pLaneUndo ? 2 : 3, std::memory_order_release);
     }
     static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+    // ------------------------------------------------------------------ the SAMPLE page, the exports --
+    // A file browser in the plugin's own page (the MPC gives a VST no file dialog): the drives' folders and .wav files,
+    // ten rows a page; a touch selects, a touch again (or LOAD) opens the folder or loads the file, as a break (into the
+    // next free place of the 32: User Break follows it) or a drum's one-shot. The files are read, cut and saved by a
+    // thread of the plugin's (never the audio thread); the audio thread only reads what it is told is ready.
+    enum { BR_OPEN = 1, BR_UP, BR_HEAR, BR_EXPMIDI, BR_EXPSL };
+    struct Entry
+    {
+        std::string name, path;
+        bool dir;
+    };
+
+    // (audio thread) the page's controls
+    bool browseChanged(int index, int v)
+    {
+        int n = brCount_.load();
+        if (index == pBrSel) {
+            int c = clampi(v, 0, std::max(0, n - 1));
+            brSel_.store(c);
+            if (c != v && n > 0) set(pBrSel, (float)c);
+            notifySel_ = true;
+            return true;
+        }
+        bool press = v >= 1;
+        int cmd = 0;
+        if (index == pBrRowT) {
+            if (press) {
+                int at = brSel_.load() / kRows * kRows + v - 1;
+                if (at < n) {
+                    if (at == brSel_.load()) cmd = BR_OPEN;   // (a touch on the row selected: open it)
+                    else set(pBrSel, (float)at);
+                }
+                momentary_ |= 1u << 0;
+            }
+            if (cmd) brCmd_.store(cmd);
+            return true;
+        }
+        struct { int p, cmd, bit; } B[] = {{pBrOpen, BR_OPEN, 1}, {pBrUp, BR_UP, 2}, {pBrHear, BR_HEAR, 3},
+                                           {pExpMidi, BR_EXPMIDI, 4}, {pExpSl, BR_EXPSL, 5}, {pBrPgUp, -1, 6},
+                                           {pBrPgDn, -2, 7}};
+        for (auto& b : B)
+            if (index == b.p) {
+                if (!press) return true;
+                momentary_ |= 1u << b.bit;
+                if (b.cmd > 0) brCmd_.store(b.cmd);
+                else set(pBrSel, (float)clampi(brSel_.load() + (b.cmd == -1 ? -kRows : kRows), 0, std::max(0, n - 1)));
+                return true;
+            }
+        return index == pBrTo || index == pBrAuto;
+    }
+    // (audio thread, in process) the page's buttons back up, and told to the MPC
+    void browseButtons()
+    {
+        uint32_t m = momentary_;
+        momentary_ = 0u;
+        const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn};
+        for (int b = 0; b < 8; ++b)
+            if (m >> b & 1u) {
+                set(P[b], 0.0f);
+                notifyHostParameterChanged(P[b]);
+            }
+        if (notifySel_) {
+            notifySel_ = false;
+            notifyHostParameterChanged(pBrSel);
+        }
+        int rq = selBrkReq_.exchange(0);       // a break loaded: User Break on its place
+        if (rq > 0) {
+            set(pUserBrk, (float)rq);
+            notifyHostParameterChanged(pUserBrk);
+        }
+        int sq = selSmpReq_.exchange(0);       // a one-shot loaded: the drum on it
+        if (sq > 0) {
+            set(pPercSmp[(sq >> 8) & 3], (float)(sq & 0xFF));
+            notifyHostParameterChanged(pPercSmp[(sq >> 8) & 3]);
+        }
+    }
+
+    // (UI thread) what the page shows
+    bool browseFormat(int index, float plain, std::string& out)
+    {
+        int v = (int)std::lround(plain);
+        if (index == pUserBrk || index == pPercSmp[0] || index == pPercSmp[1] || index == pPercSmp[2]) {
+            if (v <= 0) { out = "OFF"; return true; }
+            bool brk = index == pUserBrk;
+            int k = std::min(v, kUserSlots) - 1;
+            std::lock_guard<std::mutex> g(mx_);
+            const std::string& path = brk ? slotPath_[k] : smpPath_[k];
+            bool ready = brk ? brkReady_[k].load() : smpReady_[k].load();
+            out = ready && !path.empty() ? shortName(path) : path.empty() ? "EMPTY " + std::to_string(k + 1) : "LOADING";
+            return true;
+        }
+        if (index == pBrSel) {
+            int n = brCount_.load();
+            char t[32];
+            std::snprintf(t, sizeof t, n ? "%d / %d" : "EMPTY", v + 1, n);
+            out = t;
+            return true;
+        }
+        if (index == pBrPath || index == pBrInfo) {
+            std::lock_guard<std::mutex> g(mx_);
+            out = index == pBrPath ? (cwd_.empty() ? std::string("DRIVES") : cwd_) : brMsg_;
+            if (out.size() > 31) out = "..." + out.substr(out.size() - 28);   // (31 characters: the folder's end)
+            return true;
+        }
+        if (index == pBrPage) {
+            int n = brCount_.load(), pg = brSel_.load() / kRows;
+            char t[48];
+            std::snprintf(t, sizeof t, "PAGE %d / %d   %d ITEMS", pg + 1, std::max(1, (n + kRows - 1) / kRows), n);
+            out = t;
+            return true;
+        }
+        for (int r = 0; r < kRows; ++r)
+            if (index == pBrRow[r]) {
+                int at = brSel_.load() / kRows * kRows + r;
+                std::lock_guard<std::mutex> g(mx_);
+                out = at < (int)ents_.size() ? ents_[(size_t)at].name : std::string();
+                if (out.size() > 29) out = out.substr(0, 27) + "..";   // (31 characters at most)
+                if (at < (int)ents_.size() && ents_[(size_t)at].dir) out += " /";
+                return true;
+            }
+        return false;
+    }
+
+    // ---- the worker thread
+    void message(const std::string& m)
+    {
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            brMsg_ = m;
+        }
+        msgGen_.fetch_add(1);
+    }
+    // the drives: the K-GLITCH folder, the drive the plugin is on, every drive the MPC has mounted (/media/...)
+    std::vector<Entry> places()
+    {
+        std::vector<Entry> v;
+        auto add = [&](const std::string& name, const std::string& path) {
+            if (path.empty() || !isDir(path)) return;
+            for (const Entry& e : v)
+                if (e.path == path) return;
+            v.push_back({name, path, true});
+        };
+        add("K-GLITCH", kgDir());
+        std::string root = driveRoot();
+        if (!root.empty()) add(baseName(root) + " (THIS DRIVE)", root);
+        for (const char* base : {"/media", "/mnt", "/run/media"})
+            if (DIR* d = opendir(base)) {
+                std::vector<std::string> names;
+                while (dirent* e = readdir(d))
+                    if (e->d_name[0] != '.') names.push_back(e->d_name);
+                closedir(d);
+                std::sort(names.begin(), names.end());
+                for (const std::string& n : names) add(n + " (DRIVE)", std::string(base) + "/" + n);
+            }
+        add("PLUGIN CONTENT", mpc::contentFolder());
+        return v;
+    }
+    void listDir(const std::string& dir, const std::string& selectPath = std::string())
+    {
+        std::vector<Entry> v;
+        if (dir.empty()) v = places();
+        else if (DIR* d = opendir(dir.c_str())) {
+            while (dirent* e = readdir(d)) {
+                std::string n = e->d_name;
+                if (n.empty() || n[0] == '.') continue;
+                std::string p = dir + "/" + n;
+                bool isd = isDir(p);
+                if (isd || wavName(n)) v.push_back({n, p, isd});
+                if (v.size() >= (size_t)kBrMax) break;
+            }
+            closedir(d);
+            std::sort(v.begin(), v.end(), [](const Entry& a, const Entry& b) {
+                if (a.dir != b.dir) return a.dir;
+                std::string x = a.name, y = b.name;
+                for (char& c : x) c = (char)std::tolower((unsigned char)c);
+                for (char& c : y) c = (char)std::tolower((unsigned char)c);
+                return x < y;
+            });
+        }
+        int sel = 0;
+        for (size_t i = 0; i < v.size(); ++i)
+            if (v[i].path == selectPath) sel = (int)i;
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            ents_ = std::move(v);
+            cwd_ = dir;
+            for (size_t i = 0; i < ents_.size() && i < (size_t)kBrMax; ++i) brKind_[i] = ents_[i].dir ? 1u : 2u;
+            brCount_.store((int)ents_.size());
+        }
+        brSel_.store(sel);
+        selAsk_.store(sel + 1);                // (the knob there too: process sets it)
+        brGen_.fetch_add(1);
+    }
+    bool selected(Entry& e)
+    {
+        std::lock_guard<std::mutex> g(mx_);
+        int s = brSel_.load();
+        if (s < 0 || s >= (int)ents_.size()) return false;
+        e = ents_[(size_t)s];
+        return true;
+    }
+    // a place to fill: the one holding this file already, else an empty one, else the oldest not heard for 2 s
+    int freeSlot(bool brk, const std::string& path)
+    {
+        std::lock_guard<std::mutex> g(mx_);
+        std::string* paths = brk ? slotPath_ : smpPath_;
+        for (int k = 0; k < kUserSlots; ++k)
+            if (paths[k] == path && (brk ? brkReady_[k].load() : smpReady_[k].load())) return -(k + 1);   // (as it is)
+        for (int k = 0; k < kUserSlots; ++k)
+            if (paths[k].empty()) return k;
+        int& next = brk ? nextBrk_ : nextSmp_;
+        for (int t = 0; t < kUserSlots; ++t) {
+            int k = (next + t) % kUserSlots;
+            if (slotFree(brk, k)) {
+                next = (k + 1) % kUserSlots;
+                return k;
+            }
+        }
+        return kUserSlots;                     // (all 32 in use)
+    }
+    bool slotFree(bool brk, int k)
+    {
+        uint32_t now = clock_.load(), used = brk ? brkUse_[k].load() : smpUse_[k].load();
+        bool stale = used == 0u || now - used > 88200u;   // (never heard, or not for 2 s)
+        if (brk) return brkCur_.load() != k && stale;
+        for (int d = 0; d < 3; ++d)
+            if (smpCur_[d].load() == k) return false;
+        return stale;
+    }
+    // into place k: not ready first, then (the audio thread then off it) filled, then ready
+    bool fillSlot(bool brk, int k, const std::string& path, int drum)
+    {
+        if (brk) {
+            std::unique_ptr<Break> b(new Break());
+            if (!buildUserBreak(path, *b)) return false;
+            brkReady_[k].store(false);
+            dirty_.store(true);                // (were it selected: the bank's break meanwhile)
+            for (int w = 0; w < 300 && !slotFree(true, k) && !quit_.load(); ++w)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (brkCur_.load() == k) return false;
+            breaks_[(size_t)(nBank_ + k)] = std::move(*b);
+            {
+                std::lock_guard<std::mutex> g(mx_);
+                slotPath_[k] = path;
+            }
+            brkReady_[k].store(true);
+        } else {
+            UserSample u;
+            if (!buildUserSample(path, u)) return false;
+            smpReady_[k].store(false);
+            dirty_.store(true);
+            for (int w = 0; w < 300 && !slotFree(false, k) && !quit_.load(); ++w)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int d = 0; d < 3; ++d)
+                if (smpCur_[d].load() == k) return false;
+            smps_[(size_t)k] = std::move(u);
+            {
+                std::lock_guard<std::mutex> g(mx_);
+                smpPath_[k] = path;
+            }
+            smpGen_[k].fetch_add(1);
+            smpReady_[k].store(true);
+        }
+        dirty_.store(true);
+        (void)drum;
+        return true;
+    }
+    void loadFile(const std::string& path)
+    {
+        int to = clampi(getInt(pBrTo), 0, 3);
+        bool brk = to == 0;
+        message("LOADING " + shortName(path));
+        int k = freeSlot(brk, path);
+        if (k == kUserSlots) { message("32 PLACES IN USE: TRY AGAIN"); return; }
+        if (k < 0) k = -k - 1;
+        else if (!fillSlot(brk, k, path, to - 1)) {
+            message(brk ? "NOT A LOOP (WAV, 40-300 BPM)" : "NOT A WAV K-GLITCH READS");
+            return;
+        }
+        if (brk) {
+            selBrkReq_.store(k + 1);
+            const brk_break_t& b = breaks_[(size_t)(nBank_ + k)].b;
+            message("BREAK " + std::to_string(k + 1) + ": " + b.name + " " + std::to_string((b.bpm_x100 + 50u) / 100u));
+        } else {
+            static const char* const DR[3] = {"SNARE", "HAT", "CLAP"};
+            selSmpReq_.store((to - 1) << 8 | (k + 1));
+            message(std::string(DR[to - 1]) + " " + std::to_string(k + 1) + ": " + shortName(path));
+        }
+    }
+    // HEAR: the file as it is, through the plugin's output (a new one stops the one before)
+    void hear(const std::string& path)
+    {
+        std::vector<float> x;
+        uint32_t rate = 0;
+        if (!readMono(path, 20.0, x, rate)) return;
+        if (pvState_.load() != 0) {
+            pvState_.store(2);
+            for (int w = 0; w < 50 && pvState_.load() != 0; ++w) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            if (pvState_.load() != 0) return;
+        }
+        pv_ = std::move(x);
+        pvStep_.store((float)rate / 44100.0f);
+        pvState_.store(1);
+    }
+    // EXPORT MIDI: the chop as it plays (the order, or the loop's own slices), one note a slice from pad B01 (53), at the
+    // MPC's tempo: a .mid the MPC opens as a sequence (MAIN > browser > load), on the track of a K-GLITCH program.
+    void exportMidi()
+    {
+        int bi = showBrk_.load(), c = showCut_.load();
+        if (bi < 0 || bi >= (int)breaks_.size()) { message("NO LOOP"); return; }
+        const Break& B = breaks_[(size_t)bi];
+        const brk_break_t& v = B.var[c >> 8 & 1][c & 0xFF];
+        int L = (int)v.bars * 16, rev = 0;
+        bool ordOn = getBool(pOrdOn);
+        struct Ev { int at, len, note; };
+        std::vector<Ev> ev;
+        int last = -1;                         // (the loop's own slice still sounding from the step before)
+        for (int st = 0; st < L; ++st) {
+            int o = ordOn ? getInt(pOrd[st % kOrdSteps]) : 0, sl = -1;
+            if (o == 0) {                      // "--": the loop's own slice there (one note while the same slice goes on)
+                uint32_t at = (uint32_t)((uint64_t)v.len * (uint32_t)st / (uint32_t)L), k = 0;
+                while (k + 1u < v.nslices && v.slice[k + 1u] <= at) ++k;
+                if ((int)k == last && !ev.empty()) { ev.back().len++; continue; }
+                ev.push_back({st, 1, NOTE_SLICE_A + (int)k});
+                last = (int)k;
+                continue;
+            } else if (o >= 2) {
+                sl = (o - 2) % 32;
+                rev += o >= 34;
+            }
+            last = -1;
+            if (sl < 0 || sl >= 32) continue;
+            ev.push_back({st, 1, NOTE_SLICE_A + sl});
+        }
+        const int TPQ = 96, T16 = TPQ / 4;
+        std::vector<uint8_t> trk;
+        auto vlq = [&](uint32_t d) {
+            uint8_t b[5];
+            int n = 0;
+            b[n++] = (uint8_t)(d & 0x7F);
+            while (d >>= 7) b[n++] = (uint8_t)(0x80 | (d & 0x7F));
+            while (n) trk.push_back(b[--n]);
+        };
+        float bpm = lastBpm_.load();
+        uint32_t us = (uint32_t)std::lround(60000000.0 / std::max(40.0f, bpm));
+        vlq(0); trk.insert(trk.end(), {0xFF, 0x51, 0x03, (uint8_t)(us >> 16), (uint8_t)(us >> 8), (uint8_t)us});
+        vlq(0); trk.insert(trk.end(), {0xFF, 0x58, 0x04, 4, 2, 24, 8});
+        std::string tn = std::string("K-GLITCH ") + B.b.name;
+        vlq(0); trk.insert(trk.end(), {0xFF, 0x03, (uint8_t)tn.size()}); trk.insert(trk.end(), tn.begin(), tn.end());
+        struct Raw { uint32_t t; uint8_t on, note; };
+        std::vector<Raw> raw;
+        for (const Ev& e : ev) {
+            raw.push_back({(uint32_t)(e.at * T16), 1, (uint8_t)e.note});
+            raw.push_back({(uint32_t)((e.at + e.len) * T16 - 2), 0, (uint8_t)e.note});
+        }
+        std::stable_sort(raw.begin(), raw.end(), [](const Raw& a, const Raw& b) { return a.t != b.t ? a.t < b.t : a.on < b.on; });
+        uint32_t now = 0;
+        for (const Raw& r : raw) {
+            vlq(r.t - now);
+            now = r.t;
+            trk.insert(trk.end(), {(uint8_t)(r.on ? 0x90 : 0x80), r.note, (uint8_t)(r.on ? 100 : 0)});
+        }
+        vlq((uint32_t)(L * T16) - now);        // (the sequence exactly the loop's bars long)
+        trk.insert(trk.end(), {0xFF, 0x2F, 0x00});
+        std::string dir = kgDir() + "/Exports";
+        char nm[64];
+        std::snprintf(nm, sizeof nm, "%s ORDER %d", B.b.name, (int)std::lround(bpm));
+        std::string path = freePath(dir + "/" + safeName(nm), ".mid");
+        std::FILE* f = makeDirs(dir) ? std::fopen(path.c_str(), "wb") : nullptr;
+        if (!f) { message("CANNOT WRITE ON THE DRIVE"); return; }
+        const uint8_t hd[] = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, (uint8_t)TPQ, 'M', 'T', 'r', 'k'};
+        std::fwrite(hd, 1, sizeof hd, f);
+        uint32_t n = (uint32_t)trk.size();
+        const uint8_t ln[4] = {(uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n};
+        std::fwrite(ln, 1, 4, f);
+        std::fwrite(trk.data(), 1, trk.size(), f);
+        bool ok = std::fclose(f) == 0;
+        message(!ok ? "CANNOT WRITE ON THE DRIVE" : rev ? "MIDI SAVED (REV AS FORWARD)" : "MIDI IN K-GLITCH/EXPORTS");
+    }
+    // EXPORT SLICES: each slice of the loop as cut now, a .wav each (B01 ...), for an MPC drum program
+    void exportSlices()
+    {
+        int bi = showBrk_.load(), c = showCut_.load();
+        if (bi < 0 || bi >= (int)breaks_.size()) { message("NO LOOP"); return; }
+        const Break& B = breaks_[(size_t)bi];
+        const brk_break_t& v = B.var[c >> 8 & 1][c & 0xFF];
+        std::string dir = freePath(kgDir() + "/Exports/" + safeName(std::string(B.b.name) + " SLICES"), "");
+        if (!makeDirs(dir)) { message("CANNOT WRITE ON THE DRIVE"); return; }
+        int n = 0;
+        for (uint32_t k = 0; k < v.nslices && k < 32u; ++k) {
+            char nm[48];
+            std::snprintf(nm, sizeof nm, "%s %c%02u.wav", B.b.name, k < 16u ? 'B' : 'C', (unsigned)(k % 16u + 1u));
+            uint32_t a = v.slice[k], z = std::min(v.slice[k + 1u], v.len);
+            if (z > a && writeWav16(dir + "/" + safeName(nm), B.pcm.data() + a, z - a, v.rate)) ++n;
+        }
+        message(std::to_string(n) + " SLICES IN K-GLITCH/EXPORTS");
+    }
+    void work()
+    {
+        listDir(std::string());
+        message("TOUCH TWICE: OPEN / LOAD");
+        int seen = -1, seenGen = -1;
+        while (!quit_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            std::vector<std::pair<int, std::string>> pb, ps;
+            {
+                std::lock_guard<std::mutex> g(mx_);
+                pb.swap(pendBrk_);
+                ps.swap(pendSmp_);
+            }
+            for (auto& j : pb)                 // a project's places, as it was saved
+                if (!fillSlot(true, j.first, j.second, 0)) message("MISSING: " + shortName(j.second));
+            for (auto& j : ps)
+                if (!fillSlot(false, j.first, j.second, 0)) message("MISSING: " + shortName(j.second));
+            int c = brCmd_.exchange(0);
+            Entry e;
+            if (c == BR_OPEN && selected(e)) {
+                if (e.dir) listDir(e.path);
+                else loadFile(e.path);
+            } else if (c == BR_UP) {
+                std::string cwd;
+                {
+                    std::lock_guard<std::mutex> g(mx_);
+                    cwd = cwd_;
+                }
+                bool place = false;
+                for (const Entry& p : places()) place = place || p.path == cwd;
+                size_t a = cwd.find_last_of('/');
+                listDir(place || a == std::string::npos || a == 0 ? std::string() : cwd.substr(0, a), cwd);
+            } else if (c == BR_HEAR && selected(e) && !e.dir) {
+                hear(e.path);
+            } else if (c == BR_EXPMIDI) {
+                exportMidi();
+            } else if (c == BR_EXPSL) {
+                exportSlices();
+            }
+            int s = brSel_.load(), gn = brGen_.load();   // AUTO HEAR: a file selected is heard (not a folder just opened)
+            if (gn == seenGen && s != seen && getBool(pBrAuto) && selected(e) && !e.dir) hear(e.path);
+            seen = s;
+            seenGen = gn;
+        }
+    }
 
     // ------------------------------------------------------------------ the slice editor --
     // Each slice keeps its own settings (sl_); the editor's controls are one set the plugin fills with the slice touched
@@ -862,6 +1521,7 @@ public:
     bool formatValue(int index, float plain, std::string& out) override
     {
         char t[32];
+        if (browseFormat(index, plain, out)) return true;
         if (index == pInfo) {
             int b = showBrk_.load(std::memory_order_relaxed), c = showCut_.load(std::memory_order_relaxed);
             if (b < 0 || b >= (int)breaks_.size()) { out = "NO LOOP"; return true; }
@@ -1065,7 +1725,7 @@ public:
         brk_fx_set_kick_eq(FLAT);
         curBreak_ = -1;
         waveDirty_ = true;
-        std::fill(shown_, shown_ + kWaveCols + 8, -1);
+        std::fill(shown_, shown_ + kShown, -1);
         engineReady_ = true;
         dirty_.store(true);
     }
@@ -1096,6 +1756,19 @@ public:
             out.insert(out.end(), b, b + 11);
         }
         for (int k = 0; k < 32; ++k) out.push_back((uint8_t)getInt(pPadFx[k]));
+        out.push_back('U');                       // the files in the player's places (loaded again with the project)
+        out.push_back('P');
+        out.push_back(1u);
+        std::lock_guard<std::mutex> g(mx_);
+        for (int b = 0; b < 2; ++b)
+            for (int k = 0; k < kUserSlots; ++k) {
+                bool ready = b ? smpReady_[k].load() : brkReady_[k].load();
+                std::string p = ready ? (b ? smpPath_[k] : slotPath_[k]) : std::string();
+                if (p.size() > 1000) p.clear();
+                out.push_back((uint8_t)(p.size() >> 8));
+                out.push_back((uint8_t)p.size());
+                out.insert(out.end(), p.begin(), p.end());
+            }
     }
     void loadExtraState(const uint8_t* d, size_t n) override
     {
@@ -1131,6 +1804,21 @@ public:
             syncing_ = true;                      // (the presets' names as saved, their settings not loaded again)
             for (int k = 0; k < 32; ++k) set(pPadFx[k], (float)clampi(q[k], 0, kPadFxCustom));
             syncing_ = was;
+            size_t u = at + 3u + 32u * per + 32u;
+            if (n >= u + 3u && d[u] == 'U' && d[u + 1u] == 'P') {   // the player's places as saved: their files again
+                u += 3u;
+                std::lock_guard<std::mutex> g(mx_);
+                for (int b = 0; b < 2; ++b)
+                    for (int k = 0; k < kUserSlots && u + 2u <= n; ++k) {
+                        size_t len = (size_t)d[u] << 8 | d[u + 1u];
+                        u += 2u;
+                        if (u + len > n) break;
+                        std::string p((const char*)d + u, len);
+                        u += len;
+                        if (p.empty() || p == (b ? smpPath_[k] : slotPath_[k])) continue;
+                        (b ? pendSmp_ : pendBrk_).push_back({k, p});
+                    }
+            }
         }
         set(pEdit, 0.0f);                         // (the editor closed)
         hearReq_.store(0);
@@ -1173,90 +1861,24 @@ public:
     // The player's breaks (after the bank's, in breaks_) and one-shots, from the folders userWavs() names.
     void loadUser()
     {
+        for (Break& b : breaks_) finishBreak(b);          // the bank's
+        breaks_.resize((size_t)nBank_ + kUserSlots);       // (never resized again: the engine points into them)
+        smps_.resize(kUserSlots);
+        int k = 0;
         for (const std::string& f : userWavs("Breaks")) {
-            std::vector<float> x;
-            uint32_t rate = 0;
-            if (!readMono(f, kUserBreakMaxSec, x, rate)) continue;
-            double nb = bpmFromName(f), bpm = 0.0;
-            {                                    // digital silence (nothing above 16-bit dither) at the start out, and at
-                size_t a = 0, z = x.size();      // the end without a tempo in the name (with one, the length follows it)
-                const float th = 2.0f / 32768.0f;
-                while (a < z && std::fabs(x[a]) < th) ++a;
-                if (nb <= 0.0)
-                    while (z > a && std::fabs(x[z - 1]) < th) --z;
-                if (z > a + 64 && (a > 0 || z < x.size())) x = std::vector<float>(x.begin() + (long)a, x.begin() + (long)z);
-            }
-            double dur = (double)x.size() / rate;
-            int bars = 2;
-            if (nb > 0.0) {                      // the name's tempo: the bars it makes, the loop exactly that long
-                bars = (int)std::lround(nb * dur / 240.0);
-                bars = bars < 1 ? 1 : bars > 4 ? 4 : bars;
-                size_t want = (size_t)std::lround(bars * 240.0 / nb * rate);
-                if (want > 64) x.resize(want, 0.0f);
-                dur = (double)x.size() / rate;
-            } else {                             // none: the one of 2, 1, 4 bars that gives a break's tempo
-                for (int t : {2, 1, 4})
-                    if (t * 240.0 / dur >= 85.0 && t * 240.0 / dur <= 190.0) { bars = t; break; }
-            }
-            bpm = bars * 240.0 / dur;            // the loop's own tempo, exactly its length
-            if (bpm < 40.0 || bpm > 300.0) continue;
-            double rms = 0.0, peak = 0.0;        // its level: about the bank's (RMS -14 dBFS), never clipped
-            for (float v : x) { rms += (double)v * v; peak = std::max(peak, (double)std::fabs(v)); }
-            rms = std::sqrt(rms / (double)x.size());
-            if (peak < 1e-4) continue;
-            double g = rms > 1e-6 ? 0.2 / rms : 1.0;
-            g = std::min(g, 8.0);
-            g = std::min(g, 0.98 / peak);
-            Break b;
-            b.pcm.resize(x.size());
-            for (size_t i = 0; i < x.size(); ++i) b.pcm[i] = (int16_t)std::lround(std::max(-1.0, std::min(1.0, x[i] * g)) * 32767.0);
-            b.b.len = (uint32_t)x.size();
-            b.b.rate = rate;
-            b.b.bpm_x100 = (uint32_t)std::lround(bpm * 100.0);
-            b.b.bars = (uint32_t)bars;
-            b.b.nslices = (uint32_t)std::min(16 * bars, (int)BRK_MAX_SLICES);   // on an even grid, as the bank's
-            for (uint32_t k = 0; k <= b.b.nslices; ++k) b.b.slice[k] = (uint32_t)((uint64_t)b.b.len * k / b.b.nslices);
-            b.b.split = 0u;
-            std::string nm = shortName(f);
-            std::memset(b.b.name, 0, sizeof b.b.name);
-            std::memcpy(b.b.name, nm.data(), std::min(nm.size(), (size_t)12));
-            breaks_.push_back(std::move(b));
+            if (k >= kUserSlots) break;
+            if (!buildUserBreak(f, breaks_[(size_t)(nBank_ + k)])) continue;
+            slotPath_[k] = f;
+            brkReady_[k].store(true);
+            ++k;
         }
-        nUser_ = (int)breaks_.size() - nBank_;
-        for (Break& b : breaks_) {                // (the pointers once the vector stops moving)
-            b.b.pcm = b.pcm.data();
-            brk_auto_roles(&b.b);                 // its Slice Map (kick, snare, hat), for CHAOS
-            uint32_t hop = std::max(64u, b.b.rate / 200u);   // (5 ms)
-            std::vector<float> ons = onsets(b.pcm, hop);
-            for (int m = 0; m < 2; ++m)
-                for (int c = 0; c < kChops; ++c) cutLoop(b, CHOP_N[c], m == 1, ons, hop, b.var[m][c]);
-            float pk = 1.0f;
-            for (int c = 0; c < kWaveCols; ++c) {
-                size_t a = b.pcm.size() * (size_t)c / kWaveCols, z = b.pcm.size() * (size_t)(c + 1) / kWaveCols;
-                int m = 0;
-                for (size_t i = a; i < z; ++i) m = std::max(m, std::abs((int)b.pcm[i]));
-                b.wave[c] = (float)m;
-                pk = std::max(pk, (float)m);
-            }
-            for (float& w : b.wave) w /= pk;
-            waveHues(b);
-        }
+        k = 0;
         for (const std::string& f : userWavs("Samples")) {
-            std::vector<float> x;
-            uint32_t rate = 0;
-            if (!readMono(f, kUserSampleMaxSec, x, rate)) continue;
-            double peak = 0.0;
-            for (float v : x) peak = std::max(peak, (double)std::fabs(v));
-            if (peak < 1e-4) continue;
-            double g = 0.89 / peak;              // its peak at -1 dBFS
-            std::vector<int16_t> p(x.size());
-            for (size_t i = 0; i < x.size(); ++i) p[i] = (int16_t)std::lround(x[i] * g * 32767.0);
-            UserSample s;
-            s.adpcm = adpcmEncode(p);
-            s.len = (uint32_t)p.size();
-            s.rate = rate;
-            s.name = shortName(f);
-            smps_.push_back(std::move(s));
+            if (k >= kUserSlots) break;
+            if (!buildUserSample(f, smps_[(size_t)k])) continue;
+            smpPath_[k] = f;
+            smpReady_[k].store(true);
+            ++k;
         }
     }
 
@@ -1276,7 +1898,12 @@ public:
     void applyAll()
     {
         int ub = getInt(pUserBrk);            // a break of the player's, when picked, over the bank's
-        int want = ub >= 1 && ub <= nUser_ ? nBank_ + ub - 1 : nBank_ ? clampi(getInt(pBreak), 0, nBank_ - 1) : -1;
+        int want = nBank_ ? clampi(getInt(pBreak), 0, nBank_ - 1) : -1;
+        if (ub >= 1 && ub <= kUserSlots) {        // a place of the player's, once loaded (the worker never fills the one
+            brkCur_.store(ub - 1);                // in use: in use first, then ready, as the worker does the other way)
+            if (brkReady_[ub - 1].load()) want = nBank_ + ub - 1;
+        }
+        brkCur_.store(want >= nBank_ ? want - nBank_ : -1);
         int cut = clampi(getInt(pChops), 0, kChops - 1) | clampi(getInt(pChopMode), 0, 1) << 8;
         if (want >= 0 && (want != curBreak_ || cut != curCut_)) {
             const brk_break_t* v = &breaks_[(size_t)want].var[cut >> 8][cut & 0xFF];
@@ -1400,11 +2027,18 @@ public:
         pc.volume = g01(pPercVol);
         for (int d = 0; d < 3; ++d) {             // a drum's one-shot of the player's: played instead of the synthesis
             int s = getInt(pPercSmp[d]);
-            s = s >= 1 && s <= (int)smps_.size() ? s : 0;
+            s = s >= 1 && s <= kUserSlots ? s : 0;
+            if (s) {                               // (as the break's: in use, then ready)
+                smpCur_[d].store(s - 1);
+                if (!smpReady_[s - 1].load()) s = 0;
+            }
+            smpCur_[d].store(s - 1);
+            if (s && smpGen_[s - 1] != smpGenSeen_[d]) smpSeen_[d] = -1;   // (the place loaded anew: the new one)
             if (s != smpSeen_[d]) {
                 uint8_t x[PX_N] = {0};
                 if (s) {
                     const UserSample& u = smps_[(size_t)(s - 1)];
+                    smpGenSeen_[d] = smpGen_[s - 1];
                     perc_set_sample((uint32_t)d, u.adpcm.data(), u.len, u.rate);
                     x[PX_RSV] = PX_SAMPLE;
                 } else {
@@ -1602,12 +2236,28 @@ public:
         show(kWaveCols + 1, pPlaySlice, playSl + 1, 32);
         show(kWaveCols + 2, pPlayStep, step, kOrdSteps);
         show(kWaveCols + 3, pBarStep, bar, 16);
-        show(kWaveCols + 5, pHeld, padLast_ + 1, 32);   // (the pad held, whether its slice has begun or waits for the grid)
+        show(kWaveCols + 5, pHeld, padLast_ + 1, 32);
+        // the SAMPLE page: each value changes whenever its text does (the MPC reads a text again when told of a change)
+        int gen = brGen_.load(), n = brCount_.load(), sel = brSel_.load(), pg = sel / kRows, b0 = kWaveCols + 8;
+        show(b0, pBrPath, gen % 998 + 1, 999);
+        show(b0 + 1, pBrInfo, msgGen_.load() % 998 + 1, 999);
+        show(b0 + 2, pBrPage, (gen * 7 + pg) % 998 + 1, 999);
+        show(b0 + 3, pBrHi, n ? sel % kRows + 1 : 0, kRows);
+        for (int r = 0; r < kRows; ++r) {
+            int at = pg * kRows + r;
+            bool has = at < n && at < kBrMax;
+            show(b0 + 4 + r, pBrRow[r], has ? (gen * 13 + pg * 7) % 998 + 1 : 0, 999);
+            show(b0 + 4 + kRows + r, pBrKind[r], has ? brKind_[at].load() : 0, 2);
+        }   // (the pad held, whether its slice has begun or waits for the grid)
     }
 
     // ------------------------------------------------------------------ MIDI --
-    void note(int n, bool on)
+    void note(int n, bool on, int vel = 100)
     {
+        if (n == NOTE_GATE) {                  // D01: the loop while held (LOOP PLAY D01 GATE)
+            gate_ = on;
+            return;
+        }
         if (n >= NOTE_GLITCH && n < NOTE_GLITCH + 16) {
             int i = n - NOTE_GLITCH;
             if (on) { held_ |= 1u << i; lastHeld_ = i; }
@@ -1616,7 +2266,10 @@ public:
         } else if (n >= NOTE_SLICE_A && n < NOTE_SLICE_A + 32) {   // (B01..B16, then C01..C16)
             int k = n < NOTE_SLICE_B ? n - NOTE_SLICE_A : 16 + n - NOTE_SLICE_B;
             brk_key(k, on ? 1 : 0);
-            if (on) padsHeld_ |= 1u << k, padLast_ = k;
+            if (on) {
+                padsHeld_ |= 1u << k, padLast_ = k;
+                vel_ = std::max(0.06f, std::pow((float)clampi(vel, 1, 127) / 127.0f, 1.3f));   // (MPC pads: soft to hard)
+            }
             else {
                 padsHeld_ &= ~(1u << k);
                 if (padLast_ == k) padLast_ = padsHeld_ ? 31 - __builtin_clz(padsHeld_) : -1;
@@ -1670,8 +2323,24 @@ public:
             set(pSlNext, 0.0f);
             set(pSlAll, 0.0f);
             set(pSlReset, 0.0f);
+            for (int i : {pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset}) notifyHostParameterChanged(i);
         }
+        int sa = selAsk_.exchange(0);          // a folder opened: the browse knob on its first row
+        if (sa > 0) {
+            set(pBrSel, (float)(sa - 1));
+            notifyHostParameterChanged(pBrSel);
+        }
+        browseButtons();
         if (dirty_.exchange(false, std::memory_order_acq_rel)) applyAll();
+        {                                      // the places heard now: not to be filled again for 2 s
+            uint32_t now = clock_.fetch_add((uint32_t)n) + (uint32_t)n;
+            int bc = brkCur_.load();
+            if (bc >= 0 && bc < kUserSlots) brkUse_[bc].store(now);
+            for (auto& c : smpCur_) {
+                int k = c.load();
+                if (k >= 0 && k < kUserSlots) smpUse_[k].store(now);
+            }
+        }
 
         // the MPC's transport: its tempo always; playing, the break follows its song position
         const mpc::Transport& t = ctx.transport;
@@ -1679,7 +2348,9 @@ public:
         bpm = bpm < 40.0f ? 40.0f : bpm > 300.0f ? 300.0f : bpm;
         brk_tempo(bpm);
         brk_fx_tempo(bpm);
-        bool play = t.valid && t.playing;
+        lastBpm_.store(bpm);
+        int lp = getInt(pLoopPlay);            // LOOP PLAY: the loop with the MPC, never (the pads), or while D01 is held
+        bool play = t.valid && t.playing && (lp == 0 || (lp == 2 && gate_));
         recNow_ = t.valid && t.recording;
         if (play && !playing_) {
             brk_reset();
@@ -1727,6 +2398,7 @@ public:
                 int at = std::max(0, e.sampleOffset - done);
                 if (e.isAllNotesOff()) {
                     held_ = 0u;
+                    gate_ = false;
                     laneDirty_ = true;
                     for (int p = 0; p < BRK_NPADS; ++p) brk_pad(p, 0);
                     continue;
@@ -1739,7 +2411,7 @@ public:
                     pa[np] = (uint16_t)at;
                     who[np++] = (uint8_t)(1u << (nn - NOTE_SNARE));
                 } else
-                    note(nn, on);
+                    note(nn, on, e.velocity());
             }
             if (laneDirty_) {
                 laneDirty_ = false;
@@ -1747,6 +2419,29 @@ public:
             }
             renderBlock(outL + done, outR + done, (uint32_t)m, ka, nk, pa, who, np, master, sp16);
             done += m;
+        }
+        int pv = pvState_.load();              // HEAR on the SAMPLE page: the file as it is, over the rest
+        if (pv == 2) {
+            pvState_.store(0);
+            pvOn_ = false;
+        } else if (pv == 1) {
+            if (!pvOn_) pvPos_ = 0.0;
+            pvOn_ = true;
+            const float* x = pv_.data();
+            size_t len = pv_.size();
+            double stp = pvStep_.load();
+            for (int i = 0; i < n; ++i) {
+                size_t a = (size_t)pvPos_;
+                if (a + 1u >= len) {
+                    pvState_.store(0);
+                    pvOn_ = false;
+                    break;
+                }
+                float fr = (float)(pvPos_ - (double)a), v = (x[a] + (x[a + 1u] - x[a]) * fr) * 0.8f * master;
+                outL[i] += v;
+                outR[i] += v;
+                pvPos_ += stp;
+            }
         }
     }
 
@@ -1760,6 +2455,7 @@ public:
         brk_status(&st);
         {                                          // the break's level, eased (no zipper), on the break and its throws
             float want = (float)getInt(pBrkLvl) * (sound_ ? 0.01f : 0.01585f);
+            if (getBool(pVel) && (st.key >= 0 || padsHeld_) && hearKey_ < 0) want *= vel_;   // a pad's slice: its velocity
             for (uint32_t i = 0; i < m; ++i) {
                 brkLvl_ += (want - brkLvl_) * 0.002f;
                 mono[i] *= brkLvl_;
@@ -1908,12 +2604,34 @@ private:
     bool padEdit_ = false;
     uint32_t padsHeld_ = 0u;                  // the slice pads held (B01 bit 0 .. C16 bit 31), the last one pressed
     int padLast_ = -1;                    // (a slice's pad opened it: not heard again)
-    int shown_[kWaveCols + 8];                // what the display shows, as last told to the MPC (-1: not yet)
+    int shown_[kShown];                       // what the display shows, as last told to the MPC (-1: not yet)
     int waveShownEd_ = -2, waveShownPlay_ = -2;
     std::vector<Break> breaks_;
-    int nBank_ = 0, nUser_ = 0;              // breaks_: the bank's, then the player's
-    std::vector<UserSample> smps_;
+    int nBank_ = 0;                          // breaks_: the bank's, then the player's 32 places
+    std::vector<UserSample> smps_;           // the player's 32 one-shots' places
     int smpSeen_[3] = {-1, -1, -1};
+    uint32_t smpGenSeen_[3] = {0, 0, 0};
+    // the SAMPLE page (worker thread <-> audio thread: atomics; worker <-> UI thread: mx_)
+    std::thread worker_;
+    std::atomic<bool> quit_{false};
+    std::mutex mx_;
+    std::vector<Entry> ents_;
+    std::string cwd_, brMsg_;
+    std::string slotPath_[kUserSlots], smpPath_[kUserSlots];
+    std::vector<std::pair<int, std::string>> pendBrk_, pendSmp_;
+    int nextBrk_ = 0, nextSmp_ = 0;
+    std::atomic<bool> brkReady_[kUserSlots] = {}, smpReady_[kUserSlots] = {};
+    std::atomic<uint32_t> brkUse_[kUserSlots] = {}, smpUse_[kUserSlots] = {}, smpGen_[kUserSlots] = {}, clock_{1u};
+    std::atomic<int> brkCur_{-1}, smpCur_[3] = {}, brCount_{0}, brSel_{0}, brCmd_{0}, brGen_{1}, msgGen_{1},
+        selBrkReq_{0}, selSmpReq_{0}, selAsk_{0}, pvState_{0};
+    std::atomic<uint8_t> brKind_[kBrMax] = {};
+    std::atomic<float> pvStep_{1.0f}, lastBpm_{170.0f};
+    std::vector<float> pv_;                  // HEAR's file (the worker's while pvState_ is 0, the audio thread's at 1)
+    double pvPos_ = 0.0;
+    bool pvOn_ = false;
+    uint32_t momentary_ = 0u;
+    bool notifySel_ = false, gate_ = false;
+    float vel_ = 1.0f;
     std::vector<kick_t> kickPresets_;
     std::vector<int16_t> dub_, rumble_, ovlLine_;
     int curBreak_ = -1, sound_ = 0, kickPreSeen_ = 0, percPreSeen_[3] = {0, 0, 0}, fxTypeSeen_[BRK_FX_SLOTS] = {},
