@@ -123,14 +123,36 @@ struct SliceSet
     uint8_t filt = SLF_OFF, cut = 60, res = 20;          // brk_slicefilt_t: after its effect
 };
 
+// CHOP MODE: GRID (even), HITS (the grid's cuts moved onto the hits near them), TRANSIENT (a cut on each hit found, as many
+// as SLICES asks or as CHOP SENS finds), MANUAL (the player's own, from the chop editor)
+enum { CM_GRID, CM_HITS, CM_TRANS, CM_MANUAL, kChopModes };
+const char* const CHOP_MODE_NAME[kChopModes] = {"GRID", "HITS", "TRANSIENT", "MANUAL"};
+struct Hit
+{
+    uint32_t at;                         // where it begins (its attack, on a zero crossing)
+    float str;                           // how strong: its rise over the loop around it, in dB
+};
+constexpr int kMaxHits = 256;
+constexpr uint32_t kPeakHop = 32u;       // the chop editor's wave: a peak every 32 samples
 struct Break
 {
     std::vector<int16_t> pcm;
     brk_break_t b{};
-    brk_break_t var[2][kChops];          // [GRID, HITS][SLICES]: the same PCM cut another way
+    brk_break_t var[3][kChops];          // [GRID, HITS, TRANSIENT][SLICES]: the same PCM cut another way
+    brk_break_t man{};                   // MANUAL: the player's own cuts (hasMan), seeded from the cut shown
+    bool hasMan = false;
+    int transSens = -1;                  // the CHOP SENS the TRANSIENT cuts were made with
+    std::vector<Hit> hits;               // the loop's hits, in order (kMaxHits at most)
+    std::vector<uint16_t> peaks;         // |x| at its highest every kPeakHop samples
     float wave[kWaveCols];               // each column's peak, 0..1 of the loop's
     uint8_t hue[kWaveCols];              // each column's colour (0..5): where its energy lies, low / mid / high
 };
+inline const brk_break_t& cutOf(const Break& b, int cut)
+{
+    int m = cut >> 8 & 3, c = cut & 0xFF;
+    if (m == CM_MANUAL) return b.hasMan ? b.man : b.var[CM_TRANS][0];
+    return b.var[m][c < kChops ? c : 0];
+}
 
 // Each column of the wave coloured as the FM-1's RGB strip: red its lows, green its mids, blue its highs (each band against
 // its level over the whole loop), in six colours: red, yellow, green, cyan, blue, magenta.
@@ -182,6 +204,7 @@ std::vector<float> onsets(const std::vector<int16_t>& x, uint32_t hop)
     return o;
 }
 
+void cutRoles(const brk_break_t& src, brk_break_t& out);
 // The loop cut into n slices: on the grid, or each cut moved onto the strongest hit within a third of a slice
 void cutLoop(const Break& src, int n, bool hits, const std::vector<float>& ons, uint32_t hop, brk_break_t& out)
 {
@@ -210,12 +233,142 @@ void cutLoop(const Break& src, int n, bool hits, const std::vector<float>& ons, 
             if (out.slice[k] <= out.slice[k - 1] || out.slice[k] >= len)
                 out.slice[k] = (uint32_t)((uint64_t)len * (uint32_t)k / (uint32_t)n);
     }
-    // each slice's role (for CHAOS): the loaded cut's role where it begins
-    for (int k = 0; k < n; ++k) {
+    cutRoles(src.b, out);                // each slice's role (for CHAOS)
+}
+
+// The roles of a cut's slices (for CHAOS): the loaded cut's role where each begins
+void cutRoles(const brk_break_t& src, brk_break_t& out)
+{
+    for (uint32_t k = 0; k < out.nslices && k < BRK_MAX_SLICES; ++k) {
         uint32_t at = out.slice[k], j = 0;
-        while (j + 1u < src.b.nslices && src.b.slice[j + 1u] <= at) ++j;
-        out.roles[k] = src.b.roles[j];
+        while (j + 1u < src.nslices && src.slice[j + 1u] <= at) ++j;
+        out.roles[k] = src.roles[j];
     }
+}
+
+// Where the loop's hits begin. Three bands' energies every 2.5 ms (lows, the whole, highs); a frame's onset strength is the
+// rise of each over the two before (in dB, the highs and lows weighted), against its mean over 90 ms around it; a peak of
+// that is a hit (2 dB at least: CHOP SENS picks among them later), no two closer than a 32nd note (30 ms at least). Each
+// hit's place is then found to the sample: where the signal's slope first jumps, moved back to the zero crossing before.
+void detectHits(const std::vector<int16_t>& x, uint32_t rate, float bpm, std::vector<Hit>& out)
+{
+    out.clear();
+    const size_t n = x.size();
+    const uint32_t H = std::max(32u, rate / 400u);
+    const size_t nf = n / H;
+    if (nf < 8u) return;
+    std::vector<float> eF(nf), eL(nf), eH(nf);
+    {
+        const float kl = 1.0f - std::exp(-6.2832f * 180.0f / (float)rate), kh = 1.0f - std::exp(-6.2832f * 3000.0f / (float)rate);
+        float lo = 0.0f, lo2 = 0.0f;
+        for (size_t f = 0; f < nf; ++f) {
+            double a = 0.0, l = 0.0, h = 0.0;
+            for (uint32_t i = 0; i < H; ++i) {
+                float v = (float)x[f * H + i] * (1.0f / 32768.0f);
+                lo += kl * (v - lo);
+                lo2 += kh * (v - lo2);
+                a += (double)v * v;
+                l += (double)lo * lo;
+                h += (double)(v - lo2) * (v - lo2);
+            }
+            eF[f] = (float)(10.0 * std::log10(a / H + 1e-12));
+            eL[f] = (float)(10.0 * std::log10(l / H + 1e-12));
+            eH[f] = (float)(10.0 * std::log10(h / H + 1e-12));
+        }
+    }
+    float top = -200.0f;
+    for (float e : eF) top = std::max(top, e);
+    for (size_t f = 0; f < nf; ++f) {           // (quiet frames: no rise counted from nothing)
+        eF[f] = std::max(eF[f], top - 60.0f);
+        eL[f] = std::max(eL[f], top - 60.0f);
+        eH[f] = std::max(eH[f], top - 60.0f);
+    }
+    std::vector<float> od(nf, 0.0f), mean(nf, 0.0f);
+    for (size_t f = 2; f < nf; ++f) {
+        auto rise = [&](const std::vector<float>& e) { return std::max(0.0f, e[f] - std::max(e[f - 1], e[f - 2])); };
+        od[f] = eF[f] < top - 45.0f ? 0.0f : rise(eF) + 0.8f * rise(eH) + 0.6f * rise(eL);
+    }
+    const int M = std::max(4, (int)(0.045 * rate / H));
+    {
+        double acc = 0.0;
+        int a = 0, z = 0;
+        for (int f = 0; f < (int)nf; ++f) {
+            while (z < (int)nf && z <= f + M) acc += od[(size_t)z++];
+            while (a < f - M) acc -= od[(size_t)a++];
+            mean[(size_t)f] = (float)(acc / (double)(z - a));
+        }
+    }
+    std::vector<Hit> c;
+    for (int f = 2; f < (int)nf; ++f) {
+        float v = od[(size_t)f];
+        bool peak = v > 0.0f;
+        for (int d = -3; d <= 3 && peak; ++d)
+            if (d && f + d >= 0 && f + d < (int)nf && od[(size_t)(f + d)] > v) peak = false;
+        float str = v - mean[(size_t)f];
+        if (peak && str >= 2.0f) c.push_back({(uint32_t)f, str});
+    }
+    std::sort(c.begin(), c.end(), [](const Hit& a, const Hit& b) { return a.str > b.str; });
+    double gap = std::max(0.030 * rate, 60.0 / std::max(40.0f, bpm) / 8.0 * rate * 0.9);
+    std::vector<Hit> keep;
+    for (const Hit& h : c) {
+        bool ok = true;
+        for (const Hit& k : keep)
+            if (std::fabs((double)k.at * H - (double)h.at * H) < gap) { ok = false; break; }
+        if (ok) keep.push_back(h);
+        if (keep.size() >= (size_t)kMaxHits) break;
+    }
+    const uint32_t edge = rate / 100u;          // (10 ms: the loop's own start, and nothing at its very end)
+    for (Hit& h : keep) {
+        long f = (long)h.at;
+        long a0 = std::max(1L, (f - 2) * (long)H), a1 = std::min((long)n - 1, (f + 2) * (long)H);
+        long b0 = std::max(1L, (f - 5) * (long)H), b1 = std::max(1L, (f - 2) * (long)H);
+        float base = 0.0f, pk = 0.0f;
+        for (long i = b0; i < b1; ++i) base += std::fabs((float)x[(size_t)i] - (float)x[(size_t)i - 1]);
+        base /= (float)std::max(1L, b1 - b0);
+        for (long i = std::max(1L, (f - 1) * (long)H); i < a1; ++i) pk = std::max(pk, std::fabs((float)x[(size_t)i] - (float)x[(size_t)i - 1]));
+        float th = std::max(4.0f * base, 0.3f * pk);
+        long at = f * (long)H;
+        for (long i = a0; i < a1; ++i)
+            if (std::fabs((float)x[(size_t)i] - (float)x[(size_t)i - 1]) >= th) { at = i; break; }
+        for (long i = at, lim = std::max(1L, at - (long)rate / 500); i > lim; --i)   // (back to a zero crossing, 2 ms at most)
+            if ((x[(size_t)i] >= 0) != (x[(size_t)i - 1] >= 0)) { at = i; break; }
+        h.at = (uint32_t)std::max(0L, at);
+    }
+    for (const Hit& h : keep)
+        if (h.at >= edge && h.at + edge < n) out.push_back(h);
+    std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) { return a.at < b.at; });
+}
+
+// TRANSIENT: a cut on each hit. n slices (4..32): the n - 1 strongest hits; n 0 (AUTO): those CHOP SENS keeps (0: the
+// strongest only, 100: every hit found), 31 at most. None found: the grid's 16 a bar. Never allocates (the audio thread).
+void cutsFromHits(const Break& b, int n, int sens, brk_break_t& out)
+{
+    out = b.b;
+    const int nh = (int)std::min(b.hits.size(), (size_t)kMaxHits);
+    uint16_t pick[kMaxHits];
+    int np = 0;
+    float thr = 16.0f - 0.14f * (float)std::max(0, std::min(100, sens));
+    int want = n > 0 ? std::min(n, (int)BRK_MAX_SLICES) - 1 : (int)BRK_MAX_SLICES - 1;
+    for (int i = 0; i < nh; ++i)
+        if (n > 0 || b.hits[(size_t)i].str >= thr) pick[np++] = (uint16_t)i;
+    while (np > want) {                          // (too many: the weakest out)
+        int w = 0;
+        for (int i = 1; i < np; ++i)
+            if (b.hits[pick[i]].str < b.hits[pick[w]].str) w = i;
+        for (int i = w; i + 1 < np; ++i) pick[i] = pick[i + 1];
+        --np;
+    }
+    if (np == 0 && n <= 0) {
+        int g = std::min((int)BRK_MAX_SLICES, 16 * (int)std::max(1u, b.b.bars));
+        out.nslices = (uint32_t)g;
+        for (int k = 0; k <= g; ++k) out.slice[k] = (uint32_t)((uint64_t)b.b.len * (uint32_t)k / (uint32_t)g);
+    } else {
+        out.nslices = (uint32_t)np + 1u;         // (pick is in order: the hits are)
+        out.slice[0] = 0u;
+        for (int k = 0; k < np; ++k) out.slice[k + 1] = b.hits[pick[k]].at;
+        out.slice[np + 1] = b.b.len;
+    }
+    cutRoles(b.b, out);
 }
 
 // A one-shot of the player's for a drum: IMA ADPCM, as the engine plays the FM-1's imported samples (perc_set_sample).
@@ -230,7 +383,9 @@ constexpr int kUserSlots = 32;           // the player's breaks and samples: 32 
                                          // filled from K-GLITCH/Breaks and /Samples at load, then from the SAMPLE page
 constexpr double kUserBreakMaxSec = 30.0, kUserSampleMaxSec = 4.0;
 constexpr int kRows = 10, kBrMax = 4000;  // the SAMPLE page: ten rows a page, 4000 entries a folder at most
-constexpr int kShown = kWaveCols + 16 + 2 * kRows;
+constexpr int kZoomCols = 96, kZoomLv = 14;  // the chop editor's wave: 96 columns, 14 heights, outside / the slice / playing,
+constexpr int kZoomFrames = 2 * 3 * kZoomLv; // each with a cut in it or not
+constexpr int kShown = kWaveCols + 16 + 2 * kRows + kZoomCols + 8;
 
 // The .wav files of a folder, sorted by name.
 std::vector<std::string> listWavs(const std::string& dir)
@@ -496,6 +651,16 @@ void finishBreak(Break& b)
     std::vector<float> ons = onsets(b.pcm, hop);
     for (int m = 0; m < 2; ++m)
         for (int c = 0; c < kChops; ++c) cutLoop(b, CHOP_N[c], m == 1, ons, hop, b.var[m][c]);
+    float bpm = b.b.bpm_x100 ? (float)b.b.bpm_x100 * 0.01f : 170.0f;
+    detectHits(b.pcm, b.b.rate ? b.b.rate : 44100u, bpm, b.hits);
+    for (int c = 0; c < kChops; ++c) cutsFromHits(b, CHOP_N[c], 50, b.var[CM_TRANS][c]);
+    b.transSens = 50;
+    b.hasMan = false;
+    b.peaks.assign((b.pcm.size() + kPeakHop - 1) / kPeakHop, 0);
+    for (size_t i = 0; i < b.pcm.size(); ++i) {
+        uint16_t a = (uint16_t)std::min(32767, std::abs((int)b.pcm[i]));
+        if (a > b.peaks[i / kPeakHop]) b.peaks[i / kPeakHop] = a;
+    }
     float pk = 1.0f;
     for (int c = 0; c < kWaveCols; ++c) {
         size_t a = b.pcm.size() * (size_t)c / kWaveCols, z = b.pcm.size() * (size_t)(c + 1) / kWaveCols;
@@ -528,6 +693,7 @@ bool buildUserSample(const std::string& f, UserSample& s)
 
 // The engine's globals belong to one instance at a time.
 std::atomic<void*> g_owner{nullptr};
+thread_local bool t_audio = false;       // (true on the thread that runs process())
 
 } // namespace
 
@@ -558,6 +724,7 @@ public:
         captureKickPresets();
         std::fill(shown_, shown_ + kShown, -1);
         for (auto& c : smpCur_) c.store(-1);
+        for (uint32_t i = 0; i < kPQ; ++i) pq_[i].seq.store(i);
         if (owner_) worker_ = std::thread([this] { work(); });   // the SAMPLE page's files, the exports
     }
 
@@ -592,8 +759,10 @@ public:
     // what CHOP shows, written by the plugin (read only, never saved as anything that matters): first..last in a row
     int pEdit, pWaveTouch, pSlPre, pSlFx, pSlAmt, pSlTone, pSlLvl, pSlLen, pSlPitch, pSlMode, pSlDecay;
     int pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset, pSlFilt, pSlCut, pSlRes;
-    int pLoopPlay, pVel, pBrSel, pBrRowT, pBrOpen, pBrUp, pBrHear, pBrPgUp, pBrPgDn, pBrTo, pBrAuto, pExpMidi, pExpSl;
+    int pLoopPlay, pVel, pChopSens, pBrSel, pBrRowT, pBrOpen, pBrUp, pBrHear, pBrPgUp, pBrPgDn, pBrTo, pBrAuto, pExpMidi, pExpSl;
     int pBrPath, pBrInfo, pBrPage, pBrHi, pBrRow[10], pBrKind[10];
+    int pCutStart, pCutEnd, pCutZoom, pCutTouch, pCutSplit, pCutMerge, pCutHit, pCutAuto, pZeroSnap, pUiLast = -2;
+    int pZw[kZoomCols], pZStart, pZEnd, pZPos, pCutInfo;
     int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pSlCount, pHeld, pWave[kWaveCols];
     int pDispFirst = -1, pDispLast = -2;
 
@@ -784,7 +953,7 @@ public:
         }
         // CHOP: the loop's cut, the order, the pads' effects
         pChops = addParam(choiceParam("chops", "Slices", names(CHOP_NAME, kChops), 0));
-        pChopMode = addParam(choiceParam("chopmode", "Chop Mode", {"GRID", "HITS"}, 0));
+        pChopMode = addParam(choiceParam("chopmode", "Chop Mode", names(CHOP_MODE_NAME, kChopModes), 0));
         pOrdOn = addParam(boolParam("ordon", "Order On", true));
         pChopRec = addParam(choiceParam("choprec", "Chop REC", {"OFF", "MPC REC", "ALWAYS"}, 0));
         pOrdRnd = addParam(boolParam("ordrnd", "Ord Random", false));
@@ -794,6 +963,7 @@ public:
         // plays the slices), or while pad D01 is held (one note in the MPC's sequence plays the chop in time)
         pLoopPlay = addParam(choiceParam("loopplay", "Loop Play", {"WITH MPC", "PADS ONLY", "D01 GATE"}, 0));
         pVel = addParam(boolParam("slvel", "Velocity", true));   // the pads' velocity on the slices they play
+        pChopSens = addParam(intParam("chopsens", "Chop Sens", 0, 100, 50, "%"));   // TRANSIENT, AUTO: how many hits cut
         std::vector<std::string> padFxChoices = names(PADFX_NAME, kPadFx);
         padFxChoices.push_back("CUSTOM");
         std::vector<std::string> oc{"--", "REST"};
@@ -842,6 +1012,18 @@ public:
             pBrAuto = ui(boolParam("brauto", "Auto Hear", true));
             pExpMidi = ui(boolParam("expmidi", "Export MIDI", false));
             pExpSl = ui(boolParam("expsl", "Export Slices", false));
+            // the chop editor: the slice's start and end (per mille of the editor's view), the view, a touch on it, its tools
+            pCutStart = ui(intParam("cutst", "Slice Start", 0, 1000, 0));
+            pCutEnd = ui(intParam("cuten", "Slice End", 0, 1000, 1000));
+            pCutZoom = ui(choiceParam("cutzoom", "Zoom", {"FIT SLICE", "WHOLE LOOP", "1 BAR", "2 BEATS", "1 BEAT", "1/2 BEAT",
+                                                          "1/4 BEAT", "1/8 BEAT"}, 0));
+            pCutTouch = ui(intParam("cuttouch", "Cut Touch", 0, kZoomCols, 0));
+            pCutSplit = ui(boolParam("cutsplit", "Split", false));
+            pCutMerge = ui(boolParam("cutmerge", "Merge", false));
+            pCutHit = ui(boolParam("cuthit", "Snap To Hit", false));
+            pCutAuto = ui(boolParam("cutauto", "Auto Chop", false));
+            pZeroSnap = ui(boolParam("zerosnap", "Zero Snap", true));
+            pUiLast = pZeroSnap;
         }
         // the display (last, so nothing saved moves when it grows)
         auto ro = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -855,7 +1037,7 @@ public:
         pHeld = ro(intParam("held", "Held Slice", 0, 32, 0));                          // 0: no slice pad held
         for (int c = 0; c < kWaveCols; ++c)
             pWave[c] = ro(intParam(("wave" + std::to_string(c + 1)).c_str(), ("Wave " + std::to_string(c + 1)).c_str(), 0,
-                                   kWaveColours * kWaveLv - 1, 0));
+                                   2 * kWaveColours * kWaveLv - 1, 0));   // (the second half: a cut in the column)
         pBrPath = ro(intParam("brpath", "Browse Path", 0, 999, 0));
         pBrInfo = ro(intParam("brinfo", "Browse Info", 0, 999, 0));
         pBrPage = ro(intParam("brpage", "Browse Page", 0, 999, 0));
@@ -865,7 +1047,14 @@ public:
             pBrRow[r] = ro(intParam(("brrow" + n + "t").c_str(), ("Browse " + n).c_str(), 0, 999, 0));
             pBrKind[r] = ro(intParam(("brkind" + n).c_str(), ("Browse Kind " + n).c_str(), 0, 2, 0));
         }
-        pDispLast = pBrKind[kRows - 1];
+        for (int c = 0; c < kZoomCols; ++c)
+            pZw[c] = ro(intParam(("zoom" + std::to_string(c + 1)).c_str(), ("Zoom " + std::to_string(c + 1)).c_str(), 0,
+                                 kZoomFrames - 1, 0));
+        pZStart = ro(intParam("zstart", "Zoom Start", 0, kZoomCols, kZoomCols));   // kZoomCols: not in view
+        pZEnd = ro(intParam("zend", "Zoom End", 0, kZoomCols, kZoomCols));
+        pZPos = ro(intParam("zpos", "Zoom Pos", 0, kZoomCols, kZoomCols));
+        pCutInfo = ro(intParam("cutinfo", "Cut Info", 0, 999, 0));
+        pDispLast = pCutInfo;
         int st = !owner_ ? 1 : nBank_ == 0 ? 2 : 0;
         set(pStatus, (float)st);
     }
@@ -880,8 +1069,11 @@ public:
         if ((index == pOrdRnd || index == pOrdUndo || index == pOrdClear) && plain >= 0.5f)
             ordCmd_.store(index == pOrdClear ? 1 : index == pOrdUndo ? 2 : 3, std::memory_order_release);
         int v = (int)std::lround(plain);
-        if (browseChanged(index, v)) return;
-        if (sliceChanged(index, v)) return;
+        if (uiParam(index)) {                     // the pages' own logic: on the audio thread (queued from the others)
+            if (t_audio) uiChanged(index, v);
+            else if (!pqPush(index, v)) pqLost_.store(true);
+            return;
+        }
         if (index == pKickPre && v != kickPreSeen_) {
             kickPreSeen_ = v;
             const kick_t& k = kickPresets_[(size_t)clampi(v, 0, (int)KICK_PRESETS_ON - 1)];
@@ -923,6 +1115,79 @@ public:
             laneCmd_.store(index == pLaneClear ? 1 : index == pLaneUndo ? 2 : 3, std::memory_order_release);
     }
     static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+    // Parameter changes come from any thread (the MPC's screen, a project loading); the slice editor's, the SAMPLE page's
+    // and the chop's own logic keeps state the audio thread reads as it plays, so it runs on the audio thread only: a
+    // change from another thread is queued (a bounded queue, never a lock) and replayed at the start of the next block.
+    bool uiParam(int i) const
+    {
+        if (i >= pEdit && i <= pUiLast) return true;   // (the editor's, the SAMPLE page's, the chop editor's: in a row)
+        if (i == pKeyLen || i == pKeyPitch || i == pKeyMode || i == pKeyDecay) return true;
+        return i >= pPadFx[0] && i <= pPadFx[31];
+    }
+    void uiChanged(int index, int v)
+    {
+        if (browseChanged(index, v)) return;
+        if (cutChanged(index, v)) return;
+        sliceChanged(index, v);
+    }
+    struct PQ
+    {
+        std::atomic<uint32_t> seq;
+        int idx, v;
+    };
+    static constexpr uint32_t kPQ = 2048u;
+    bool pqPush(int idx, int v)              // (several writers, one reader: a slot is claimed, filled, then published)
+    {
+        uint32_t pos = pqW_.load(std::memory_order_relaxed);
+        for (;;) {
+            PQ& c = pq_[pos % kPQ];
+            uint32_t sq = c.seq.load(std::memory_order_acquire);
+            int32_t d = (int32_t)(sq - pos);
+            if (d == 0) {
+                if (pqW_.compare_exchange_weak(pos, pos + 1u, std::memory_order_relaxed)) {
+                    c.idx = idx;
+                    c.v = v;
+                    c.seq.store(pos + 1u, std::memory_order_release);
+                    return true;
+                }
+            } else if (d < 0)
+                return false;                 // (full)
+            else
+                pos = pqW_.load(std::memory_order_relaxed);
+        }
+    }
+    void pqDrain()                           // (audio thread)
+    {
+        for (int guard = 0; guard < (int)kPQ; ++guard) {
+            PQ& c = pq_[pqR_ % kPQ];
+            if ((int32_t)(c.seq.load(std::memory_order_acquire) - (pqR_ + 1u)) < 0) break;
+            int idx = c.idx, v = c.v;
+            c.seq.store(pqR_ + kPQ, std::memory_order_release);
+            ++pqR_;
+            uiChanged(idx, v);
+        }
+        if (pqLost_.exchange(false)) {        // (never, unless thousands of changes at once: the editor shown anew)
+            syncProxies();
+            waveDirty_ = true;
+        }
+    }
+    // The MPC is told of the values the plugin writes (its screen follows them) by the worker thread, not the audio one
+    void notify(int i)
+    {
+        if (i >= 0 && i < kNtfWords * 64) ntf_[i >> 6].fetch_or(1ull << (i & 63), std::memory_order_relaxed);
+    }
+    void flushNotify()                       // (worker thread)
+    {
+        for (int w = 0; w < kNtfWords; ++w) {
+            uint64_t m = ntf_[w].exchange(0ull, std::memory_order_acq_rel);
+            while (m) {
+                int b = __builtin_ctzll(m);
+                m &= m - 1ull;
+                notifyHostParameterChanged(w * 64 + b);
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ the SAMPLE page, the exports --
     // A file browser in the plugin's own page (the MPC gives a VST no file dialog): the drives' folders and .wav files,
@@ -979,25 +1244,29 @@ public:
     {
         uint32_t m = momentary_;
         momentary_ = 0u;
-        const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn};
-        for (int b = 0; b < 8; ++b)
+        const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn, pCutTouch, pCutSplit,
+                         pCutMerge, pCutHit, pCutAuto, pWaveTouch};
+        for (int b = 0; b < 14; ++b)
             if (m >> b & 1u) {
                 set(P[b], 0.0f);
-                notifyHostParameterChanged(P[b]);
+                notify(P[b]);
             }
         if (notifySel_) {
             notifySel_ = false;
-            notifyHostParameterChanged(pBrSel);
+            notify(pBrSel);
         }
-        int rq = selBrkReq_.exchange(0);       // a break loaded: User Break on its place
-        if (rq > 0) {
+        int rq = selBrkReq_.exchange(0);       // a loop loaded: User Break on its place, cut on its hits (TRANSIENT, AUTO:
+        if (rq > 0) {                          // the chop editor then for the finest)
             set(pUserBrk, (float)rq);
-            notifyHostParameterChanged(pUserBrk);
+            set(pChopMode, (float)CM_TRANS);
+            set(pChops, 0.0f);
+            set(pEdit, 0.0f);
+            for (int i : {pUserBrk, pChopMode, pChops, pEdit}) notify(i);
         }
         int sq = selSmpReq_.exchange(0);       // a one-shot loaded: the drum on it
         if (sq > 0) {
             set(pPercSmp[(sq >> 8) & 3], (float)(sq & 0xFF));
-            notifyHostParameterChanged(pPercSmp[(sq >> 8) & 3]);
+            notify(pPercSmp[(sq >> 8) & 3]);
         }
     }
 
@@ -1235,7 +1504,7 @@ public:
         int bi = showBrk_.load(), c = showCut_.load();
         if (bi < 0 || bi >= (int)breaks_.size()) { message("NO LOOP"); return; }
         const Break& B = breaks_[(size_t)bi];
-        const brk_break_t& v = B.var[c >> 8 & 1][c & 0xFF];
+        const brk_break_t& v = cutOf(B, c);
         int L = (int)v.bars * 16, rev = 0;
         bool ordOn = getBool(pOrdOn);
         struct Ev { int at, len, note; };
@@ -1243,12 +1512,19 @@ public:
         int last = -1;                         // (the loop's own slice still sounding from the step before)
         for (int st = 0; st < L; ++st) {
             int o = ordOn ? getInt(pOrd[st % kOrdSteps]) : 0, sl = -1;
-            if (o == 0) {                      // "--": the loop's own slice there (one note while the same slice goes on)
-                uint32_t at = (uint32_t)((uint64_t)v.len * (uint32_t)st / (uint32_t)L), k = 0;
-                while (k + 1u < v.nslices && v.slice[k + 1u] <= at) ++k;
-                if ((int)k == last && !ev.empty()) { ev.back().len++; continue; }
-                ev.push_back({st, 1, NOTE_SLICE_A + (int)k});
-                last = (int)k;
+            if (o == 0) {                      // "--": the loop's own slice starting there (the one nearest the step, as the
+                int k = -1;                    // engine follows the loop), else the note before held on
+                for (uint32_t j = 0; j < v.nslices && j < 32u; ++j) {
+                    double a = (double)v.slice[j] * L / v.len;
+                    if (a >= st + 0.5) break;
+                    if (a >= st - 0.5) { k = (int)j; break; }
+                }
+                if (k < 0 || k == last) {
+                    if (!ev.empty() && last >= 0) ev.back().len++;
+                    continue;
+                }
+                ev.push_back({st, 1, NOTE_SLICE_A + k});
+                last = k;
                 continue;
             } else if (o >= 2) {
                 sl = (o - 2) % 32;
@@ -1309,14 +1585,14 @@ public:
         int bi = showBrk_.load(), c = showCut_.load();
         if (bi < 0 || bi >= (int)breaks_.size()) { message("NO LOOP"); return; }
         const Break& B = breaks_[(size_t)bi];
-        const brk_break_t& v = B.var[c >> 8 & 1][c & 0xFF];
+        const brk_break_t& v = cutOf(B, c);
         std::string dir = freePath(kgDir() + "/Exports/" + safeName(std::string(B.b.name) + " SLICES"), "");
         if (!makeDirs(dir)) { message("CANNOT WRITE ON THE DRIVE"); return; }
         int n = 0;
         for (uint32_t k = 0; k < v.nslices && k < 32u; ++k) {
             char nm[48];
             std::snprintf(nm, sizeof nm, "%s %c%02u.wav", B.b.name, k < 16u ? 'B' : 'C', (unsigned)(k % 16u + 1u));
-            uint32_t a = v.slice[k], z = std::min(v.slice[k + 1u], v.len);
+            uint32_t a = std::min(v.slice[k], v.len), z = std::min(v.slice[k + 1u], v.len);
             if (z > a && writeWav16(dir + "/" + safeName(nm), B.pcm.data() + a, z - a, v.rate)) ++n;
         }
         message(std::to_string(n) + " SLICES IN K-GLITCH/EXPORTS");
@@ -1327,13 +1603,20 @@ public:
         message("TOUCH TWICE: OPEN / LOAD");
         int seen = -1, seenGen = -1;
         while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            flushNotify();                     // (the values the audio thread wrote, told to the MPC from here)
             std::vector<std::pair<int, std::string>> pb, ps;
+            std::string dir;
+            bool dirOn = false;
             {
                 std::lock_guard<std::mutex> g(mx_);
                 pb.swap(pendBrk_);
                 ps.swap(pendSmp_);
+                dirOn = pendDirOn_;
+                pendDirOn_ = false;
+                dir.swap(pendDir_);
             }
+            if (dirOn && (dir.empty() || isDir(dir))) listDir(dir);   // (the project's folder on the SAMPLE page)
             for (auto& j : pb)                 // a project's places, as it was saved
                 if (!fillSlot(true, j.first, j.second, 0)) message("MISSING: " + shortName(j.second));
             for (auto& j : ps)
@@ -1408,7 +1691,7 @@ public:
         set(pSlRes, c.res);
         syncing_ = was;
         for (int i : {pEdit, pSlPre, pSlFx, pSlAmt, pSlTone, pSlLvl, pSlLen, pSlPitch, pSlMode, pSlDecay, pSlFilt, pSlCut, pSlRes})
-            notifyHostParameterChanged(i);   // (the MPC's screen shows the slice's own values)
+            notify(i);   // (the MPC's screen shows the slice's own values)
     }
     void markCustom(int e)                // the slice's effect no longer a preset's
     {
@@ -1417,12 +1700,12 @@ public:
         set(pPadFx[e], (float)kPadFxCustom);
         set(pSlPre, (float)kPadFxCustom);
         syncing_ = was;
-        notifyHostParameterChanged(pPadFx[e]);
-        notifyHostParameterChanged(pSlPre);
+        notify(pPadFx[e]);
+        notify(pSlPre);
     }
     uint32_t sliceCount() const
     {
-        return curBreak_ >= 0 ? breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].nslices : 16u;
+        return curBreak_ >= 0 ? cutOf(breaks_[(size_t)curBreak_], curCut_).nslices : 16u;
     }
     // true: the index was the slice editor's (nothing else to do)
     bool sliceChanged(int index, int v)
@@ -1446,11 +1729,15 @@ public:
         if (index == pEdit) {
             syncProxies();
             waveDirty_ = true;
+            edView_ = false;                      // (the chop editor on that slice)
             if (!syncing_ && !padEdit_ && v >= 1 && !playing_) hearReq_.store(v, std::memory_order_release);   // (stopped: heard)
             return true;
         }
         if (index == pWaveTouch) {
-            if (v >= 1 && v <= kWaveCols) set(pEdit, (float)(waveSlice_[v - 1] + 1));
+            if (v >= 1 && v <= kWaveCols) {
+                if (waveSlice_[v - 1] < 32u) set(pEdit, (float)(waveSlice_[v - 1] + 1));
+                momentary_ |= 1u << 13;              // (back to none: the same column touched again counts)
+            }
             return true;
         }
         bool hit = index == pSlPre || index == pSlFx || index == pSlAmt || index == pSlTone || index == pSlLvl ||
@@ -1517,6 +1804,261 @@ public:
         dirty_.store(true, std::memory_order_release);
     }
 
+    // ------------------------------------------------------------------ the chop editor --
+    // F1 > EDIT: the slice edited (Edit Slice: a touch on the cells or the wave, its pad, < >) seen close up, its start and
+    // end moved by the knobs (per mille of the view: ZOOM narrows it for the finest moves; at either end of the knob the
+    // view moves along) or by a touch on the wave (the marker nearest). The cuts are linked, as the MPC's chops: a slice's
+    // end is the next one's start. A cut moved, split or merged makes the loop's cut the player's own (CHOP MODE MANUAL),
+    // kept with the project. Everything here runs on the audio thread (between two blocks: the engine sees whole cuts).
+    static constexpr uint32_t kMinSlice = 256u;
+    // the cut edited made the player's own, the engine on it
+    brk_break_t* manual()
+    {
+        if (curBreak_ < 0) return nullptr;
+        Break& B = breaks_[(size_t)curBreak_];
+        if ((curCut_ >> 8) != CM_MANUAL || !B.hasMan) {
+            brk_break_t now = cutOf(B, curCut_);
+            B.man = now;
+            B.hasMan = true;
+            curCut_ = (curCut_ & 0xFF) | CM_MANUAL << 8;
+            showCut_.store(curCut_);
+            if (playing_) brk_swap_break(&B.man);
+            else brk_set_break(&B.man);
+            set(pChopMode, (float)CM_MANUAL);
+            notify(pChopMode);
+        }
+        return &B.man;
+    }
+    void cutEdited()
+    {
+        waveDirty_ = zoomDirty_ = true;
+        cutGen_.fetch_add(1);
+        dirty_.store(true, std::memory_order_release);   // (the order's slices again)
+        if (!playing_) edHear_ = 6615;                    // (stopped: the slice heard 150 ms after the last move)
+    }
+    uint32_t zeroSnap(const Break& B, uint32_t at) const
+    {
+        if (!getBool(pZeroSnap) || at == 0u || at >= B.b.len) return at;
+        uint32_t lim = std::max(1u, B.b.rate / 500u);
+        for (uint32_t d = 0; d < lim; ++d) {
+            for (int sg = -1; sg <= 1; sg += 2) {
+                long i = (long)at + sg * (long)d;
+                if (i >= 1 && i < (long)B.b.len && (B.pcm[(size_t)i] >= 0) != (B.pcm[(size_t)i - 1] >= 0)) return (uint32_t)i;
+            }
+        }
+        return at;
+    }
+    // cut k (0: the first slice's start .. n: the last one's end) to at, between its neighbours
+    void moveCut(int k, uint32_t at, bool snap = true)
+    {
+        brk_break_t* m = manual();
+        if (!m) return;
+        const Break& B = breaks_[(size_t)curBreak_];
+        int n = (int)m->nslices;
+        if (k < 0 || k > n) return;
+        uint32_t lo = k > 0 ? m->slice[k - 1] + kMinSlice : 0u, hi = k < n ? (m->slice[k + 1] > kMinSlice ? m->slice[k + 1] - kMinSlice : 0u) : m->len;
+        if (hi < lo) return;
+        if (snap) at = zeroSnap(B, at);
+        at = std::max(lo, std::min(hi, at));
+        if (m->slice[k] == at) return;
+        m->slice[k] = at;
+        cutRoles(B.b, *m);
+        cutEdited();
+    }
+    const brk_break_t* curCutP() const
+    {
+        return curBreak_ >= 0 ? &cutOf(breaks_[(size_t)curBreak_], curCut_) : nullptr;
+    }
+    // the view: the slice with some room round it (FIT), the whole loop, or a length round the marker moved last
+    void fitView()
+    {
+        const brk_break_t* v = curCutP();
+        if (!v || !v->len) return;
+        int e = editIdx(), n = (int)v->nslices;
+        uint32_t len = v->len, a = e >= 0 && e < n ? v->slice[e] : 0u, z = e >= 0 && e < n ? v->slice[e + 1] : len;
+        double beat = (double)len / (4.0 * std::max(1u, v->bars)), A = 0.0, W = (double)len;
+        static const double ZW[8] = {0.0, 0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125};
+        int zm = clampi(getInt(pCutZoom), 0, 7);
+        if (zm == 0) {
+            double m = std::max((double)(z - a) * 0.25, beat / 8.0);
+            A = (double)a - m;
+            W = (double)(z - a) + 2.0 * m;
+        } else if (zm >= 2) {
+            W = ZW[zm] * beat;
+            A = (double)(edFocus_ ? z : a) - W * 0.5;
+        }
+        W = std::max(64.0, std::min(W, (double)len));
+        A = std::max(0.0, std::min(A, (double)len - W));
+        viewA_ = (uint32_t)A;
+        viewZ_ = std::min(len, (uint32_t)(A + W));
+        if (viewZ_ <= viewA_) viewZ_ = viewA_ + 1u;
+        edView_ = true;
+        zoomDirty_ = true;
+        syncCutKnobs();
+    }
+    uint32_t viewAt(int pm) const { return viewA_ + (uint32_t)((uint64_t)(viewZ_ - viewA_) * (uint32_t)clampi(pm, 0, 1000) / 1000u); }
+    int permille(uint32_t at) const
+    {
+        if (at <= viewA_) return 0;
+        if (at >= viewZ_) return 1000;
+        return (int)((uint64_t)(at - viewA_) * 1000u / (viewZ_ - viewA_));
+    }
+    void syncCutKnobs()                       // the START and END knobs where the markers are, in the view
+    {
+        const brk_break_t* v = curCutP();
+        int e = editIdx();
+        if (!v || e < 0 || e >= (int)v->nslices) return;
+        bool was = syncing_;
+        syncing_ = true;
+        set(pCutStart, (float)permille(v->slice[e]));
+        set(pCutEnd, (float)permille(v->slice[e + 1]));
+        syncing_ = was;
+        notify(pCutStart);
+        notify(pCutEnd);
+    }
+    // the slice holding sample at (-1: none)
+    static int sliceAt(const brk_break_t& v, uint32_t at)
+    {
+        if (v.nslices == 0u || at < v.slice[0] || at >= v.slice[v.nslices]) return -1;
+        int k = 0;
+        while (k + 1 < (int)v.nslices && v.slice[k + 1] <= at) ++k;
+        return k;
+    }
+    // true: the index was the chop editor's
+    bool cutChanged(int index, int v)
+    {
+        if (index == pCutStart || index == pCutEnd) {
+            int e = editIdx();
+            const brk_break_t* c = curCutP();
+            if (syncing_ || !c || e < 0 || e >= (int)c->nslices) return true;
+            edFocus_ = index == pCutEnd;
+            moveCut(e + edFocus_, viewAt(v));
+            if (v <= 0 || v >= 1000) fitView();   // (at the knob's end: the view moves on with the marker)
+            else syncCutKnobs();
+            return true;
+        }
+        if (index == pCutZoom) {
+            edView_ = false;
+            return true;
+        }
+        if (index == pZeroSnap) return true;
+        bool press = v >= 1;
+        if (index == pCutTouch) {
+            if (!press) return true;
+            momentary_ |= 1u << 8;
+            const brk_break_t* c = curCutP();
+            if (!c) return true;
+            uint32_t at = viewA_ + (uint32_t)((uint64_t)(viewZ_ - viewA_) * (uint32_t)(2 * v - 1) / (2u * kZoomCols));
+            int e = editIdx(), k = sliceAt(*c, at);
+            if (e < 0 || e >= (int)c->nslices) {
+                if (k >= 0) set(pEdit, (float)(k + 1));
+                return true;
+            }
+            uint32_t ds = at > c->slice[e] ? at - c->slice[e] : c->slice[e] - at,
+                     de = at > c->slice[e + 1] ? at - c->slice[e + 1] : c->slice[e + 1] - at;
+            if (k >= 0 && k != e && std::min(ds, de) > (viewZ_ - viewA_) / 8u) {
+                set(pEdit, (float)(k + 1));      // (far from both markers, in another slice: that slice)
+                return true;
+            }
+            edFocus_ = de < ds;
+            moveCut(e + edFocus_, at);
+            syncCutKnobs();
+            return true;
+        }
+        struct { int p, cmd, bit; } B[] = {{pCutSplit, 1, 9}, {pCutMerge, 2, 10}, {pCutHit, 3, 11}, {pCutAuto, 4, 12}};
+        for (auto& b : B)
+            if (index == b.p) {
+                if (!press) return true;
+                momentary_ |= 1u << b.bit;
+                cutCommand(b.cmd);
+                return true;
+            }
+        return false;
+    }
+    // SPLIT (at the strongest hit inside, else the middle), MERGE (with the next; the last: with the one before), SNAP TO
+    // HIT (the start onto the nearest hit), AUTO CHOP (back to TRANSIENT, AUTO: the player's cut let go)
+    void cutCommand(int c)
+    {
+        if (curBreak_ < 0) return;
+        Break& B = breaks_[(size_t)curBreak_];
+        int e = editIdx();
+        if (c == 4) {
+            B.hasMan = false;
+            set(pChopMode, (float)CM_TRANS);
+            set(pChops, 0.0f);
+            notify(pChopMode);
+            notify(pChops);
+            cutEdited();
+            edView_ = false;
+            return;
+        }
+        const brk_break_t* cur = curCutP();
+        if (!cur || e < 0 || e >= (int)cur->nslices) return;
+        if (c == 1) {
+            if (cur->nslices >= BRK_MAX_SLICES || cur->slice[e + 1] - cur->slice[e] < 2u * kMinSlice) return;
+            brk_break_t* m = manual();
+            uint32_t a = m->slice[e], z = m->slice[e + 1], at = 0u;
+            float best = -1.0f;
+            for (const Hit& h : B.hits)
+                if (h.at > a + kMinSlice && h.at + kMinSlice < z && h.str > best) { best = h.str; at = h.at; }
+            if (best < 0.0f) at = std::max(a + kMinSlice, std::min(z - kMinSlice, zeroSnap(B, a + (z - a) / 2u)));
+            for (int k = (int)m->nslices; k > e; --k) m->slice[k + 1] = m->slice[k];
+            m->slice[e + 1] = at;
+            m->nslices++;
+            cutRoles(B.b, *m);
+            cutEdited();
+            edView_ = false;
+        } else if (c == 2) {
+            if (cur->nslices <= 1u) return;
+            brk_break_t* m = manual();
+            int k = e + 1 < (int)m->nslices ? e + 1 : e;   // (the cut taken out)
+            for (int i = k; i < (int)m->nslices; ++i) m->slice[i] = m->slice[i + 1];
+            m->nslices--;
+            cutRoles(B.b, *m);
+            if (e >= (int)m->nslices) set(pEdit, (float)m->nslices);
+            cutEdited();
+            edView_ = false;
+        } else if (c == 3) {
+            uint32_t lo = e > 0 ? cur->slice[e - 1] + kMinSlice : 0u, hi = cur->slice[e + 1] > kMinSlice ? cur->slice[e + 1] - kMinSlice : 0u;
+            uint32_t a = cur->slice[e], best = a, bd = 0xFFFFFFFFu;
+            for (const Hit& h : B.hits)
+                if (h.at >= lo && h.at <= hi) {
+                    uint32_t d = h.at > a ? h.at - a : a - h.at;
+                    if (d < bd) { bd = d; best = h.at; }
+                }
+            if (bd != 0xFFFFFFFFu) moveCut(e, best, false);
+            edFocus_ = 0;
+            syncCutKnobs();
+        }
+    }
+    // a project's cut for one of the player's places, kept until that place plays (the worker leaves a place playing alone)
+    struct ManPend
+    {
+        bool on = false;
+        uint32_t len = 0u, n = 0u, cut[BRK_MAX_SLICES + 1] = {};
+    };
+    void applyPendingMan(int k)
+    {
+        ManPend& p = manPend_[k];
+        if (!p.on || !brkReady_[k].load()) return;
+        Break& B = breaks_[(size_t)(nBank_ + k)];
+        p.on = false;
+        if (B.b.len != p.len) return;            // (another file there now)
+        setMan(B, p.n, p.cut);
+    }
+    static bool setMan(Break& B, uint32_t n, const uint32_t* cut)
+    {
+        if (n < 1u || n > BRK_MAX_SLICES || cut[n] > B.b.len) return false;
+        for (uint32_t k = 0; k < n; ++k)
+            if (cut[k + 1] <= cut[k]) return false;
+        B.man = B.b;
+        B.man.nslices = n;
+        for (uint32_t k = 0; k <= n; ++k) B.man.slice[k] = cut[k];
+        cutRoles(B.b, B.man);
+        B.hasMan = true;
+        return true;
+    }
+
     // The FX slots' three settings, shown as the effect reads them (brk_fx.c's mappings).
     bool formatValue(int index, float plain, std::string& out) override
     {
@@ -1525,11 +2067,28 @@ public:
         if (index == pInfo) {
             int b = showBrk_.load(std::memory_order_relaxed), c = showCut_.load(std::memory_order_relaxed);
             if (b < 0 || b >= (int)breaks_.size()) { out = "NO LOOP"; return true; }
-            const brk_break_t& v = breaks_[(size_t)b].var[c >> 8 & 1][c & 0xFF];
+            const brk_break_t& v = cutOf(breaks_[(size_t)b], c);
             char u[96];
+            static const char* const TAG[kChopModes] = {"", " HITS", " AUTO", " EDIT"};
             std::snprintf(u, sizeof u, "%.1f BPM  %u BAR%s  %u SL%s", (double)v.bpm_x100 * 0.01, (unsigned)v.bars,
-                          v.bars > 1u ? "S" : "", (unsigned)v.nslices, c >> 8 & 1 ? " HITS" : "");   // (31 characters at most)
+                          v.bars > 1u ? "S" : "", (unsigned)v.nslices, TAG[c >> 8 & 3]);   // (31 characters at most)
             out = u;
+            return true;
+        }
+        if (index == pCutStart || index == pCutEnd) {   // the marker's place in the loop
+            int at = index == pCutStart ? edS_.load() : edE_.load(), r = std::max(1, edRate_.load());
+            if (at < 0) out = "--";
+            else { std::snprintf(t, sizeof t, "%.3f s", (double)at / r); out = t; }
+            return true;
+        }
+        if (index == pCutInfo) {                  // the slice, its length, the cut's slices and how it was made
+            int e = edSl_.load(), n = edN_.load(), m = clampi(edMode_.load(), 0, kChopModes - 1), r = std::max(1, edRate_.load());
+            if (e < 0) std::snprintf(t, sizeof t, "%d SLICES  %s", n, CHOP_MODE_NAME[m]);
+            else
+                std::snprintf(t, sizeof t, "%c%02d  %d ms  %d SL  %s", e < 16 ? 'B' : 'C', e % 16 + 1,
+                              (int)std::lround((double)std::max(0, edE_.load() - edS_.load()) * 1000.0 / r), n,
+                              CHOP_MODE_NAME[m]);
+            out = t;
             return true;
         }
         if (index == pEdit) {
@@ -1756,10 +2315,11 @@ public:
             out.insert(out.end(), b, b + 11);
         }
         for (int k = 0; k < 32; ++k) out.push_back((uint8_t)getInt(pPadFx[k]));
+        auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back((uint8_t)(v >> (8 * i))); };
+        std::lock_guard<std::mutex> g(mx_);
         out.push_back('U');                       // the files in the player's places (loaded again with the project)
         out.push_back('P');
         out.push_back(1u);
-        std::lock_guard<std::mutex> g(mx_);
         for (int b = 0; b < 2; ++b)
             for (int k = 0; k < kUserSlots; ++k) {
                 bool ready = b ? smpReady_[k].load() : brkReady_[k].load();
@@ -1769,24 +2329,56 @@ public:
                 out.push_back((uint8_t)p.size());
                 out.insert(out.end(), p.begin(), p.end());
             }
+        out.push_back('M');                       // the player's own cuts (MANUAL), each loop's
+        out.push_back('C');
+        out.push_back(1u);
+        size_t at = out.size();
+        out.push_back(0u);
+        int cnt = 0;
+        for (int i = 0; i < (int)breaks_.size() && cnt < 255; ++i) {
+            const Break& B = breaks_[(size_t)i];
+            bool user = i >= nBank_;
+            if (!B.hasMan || (user && !brkReady_[i - nBank_].load())) continue;
+            uint32_t n = std::min(B.man.nslices, (uint32_t)BRK_MAX_SLICES);
+            out.push_back(user ? 1u : 0u);
+            out.push_back((uint8_t)(user ? i - nBank_ : i));
+            u32(B.b.len);
+            out.push_back((uint8_t)n);
+            for (uint32_t k = 0; k <= n; ++k) u32(B.man.slice[k]);
+            ++cnt;
+        }
+        out[at] = (uint8_t)cnt;
+        out.push_back('B');                       // the SAMPLE page's folder
+        out.push_back('R');
+        std::string d = cwd_.size() <= 1000 ? cwd_ : std::string();
+        out.push_back((uint8_t)(d.size() >> 8));
+        out.push_back((uint8_t)d.size());
+        out.insert(out.end(), d.begin(), d.end());
     }
+    // (the MPC's thread: read into staged_, then taken in by the audio thread at its next block, as the SDK asks)
     void loadExtraState(const uint8_t* d, size_t n) override
     {
+        Staged& S = staged_;
+        S.ready.store(false);
+        S.lane = S.ord = S.sl = false;
+        S.nman = 0;
         if (n >= sizeof undo_ + 1u) {
-            std::memcpy(undo_, d, sizeof undo_);
-            undoOk_ = d[sizeof undo_] != 0u;
+            std::memcpy(S.undo, d, sizeof undo_);
+            S.undoOk = d[sizeof undo_] != 0u;
+            S.lane = true;
         }
         size_t at = sizeof undo_ + 1u;
         if (n >= at + kOrdSteps + 1u) {
-            std::memcpy(ordUndo_, d + at, kOrdSteps);
-            ordUndoOk_ = d[at + kOrdSteps] != 0u;
+            std::memcpy(S.ordUndo, d + at, kOrdSteps);
+            S.ordUndoOk = d[at + kOrdSteps] != 0u;
+            S.ord = true;
         }
         at += kOrdSteps + 1u;
         size_t per = n > at + 2u && d[at + 2u] >= 2u ? 11u : 8u;
         if (n >= at + 3u + 32u * (per + 1u) && d[at] == 'S' && d[at + 1u] == 'L' && d[at + 2u] >= 1u) {
             const uint8_t* q = d + at + 3u;
             for (int k = 0; k < 32; ++k, q += per) {
-                SliceSet& c = sl_[k];
+                SliceSet& c = S.sls[k];
                 c.fx = (uint8_t)clampi(q[0], 0, BRK_SLX - 1);
                 c.amt = (uint8_t)clampi(q[1], 0, 100);
                 c.tone = (uint8_t)clampi(q[2], 0, 100);
@@ -1800,10 +2392,8 @@ public:
                 c.cut = per >= 11u ? (uint8_t)clampi(q[9], 0, 100) : z.cut;
                 c.res = per >= 11u ? (uint8_t)clampi(q[10], 0, 100) : z.res;
             }
-            bool was = syncing_;
-            syncing_ = true;                      // (the presets' names as saved, their settings not loaded again)
-            for (int k = 0; k < 32; ++k) set(pPadFx[k], (float)clampi(q[k], 0, kPadFxCustom));
-            syncing_ = was;
+            for (int k = 0; k < 32; ++k) S.padfx[k] = (uint8_t)clampi(q[k], 0, kPadFxCustom);
+            S.sl = true;
             size_t u = at + 3u + 32u * per + 32u;
             if (n >= u + 3u && d[u] == 'U' && d[u + 1u] == 'P') {   // the player's places as saved: their files again
                 u += 3u;
@@ -1812,16 +2402,78 @@ public:
                     for (int k = 0; k < kUserSlots && u + 2u <= n; ++k) {
                         size_t len = (size_t)d[u] << 8 | d[u + 1u];
                         u += 2u;
-                        if (u + len > n) break;
+                        if (u + len > n) { u = n; break; }
                         std::string p((const char*)d + u, len);
                         u += len;
                         if (p.empty() || p == (b ? smpPath_[k] : slotPath_[k])) continue;
                         (b ? pendSmp_ : pendBrk_).push_back({k, p});
                     }
             }
+            if (n >= u + 4u && d[u] == 'M' && d[u + 1u] == 'C') {   // the player's own cuts
+                int cnt = d[u + 3u];
+                u += 4u;
+                auto r32 = [&](size_t i) { return (uint32_t)d[i] | (uint32_t)d[i + 1] << 8 | (uint32_t)d[i + 2] << 16 | (uint32_t)d[i + 3] << 24; };
+                for (int i = 0; i < cnt && u + 7u <= n && S.nman < kStagedMan; ++i) {
+                    Staged::Man& m = S.man[S.nman];
+                    m.user = d[u] != 0u;
+                    m.idx = d[u + 1u];
+                    m.len = r32(u + 2u);
+                    m.n = d[u + 6u];
+                    u += 7u;
+                    if (m.n < 1u || m.n > BRK_MAX_SLICES || u + 4u * (m.n + 1u) > n) { u = n; break; }
+                    for (uint32_t k = 0; k <= m.n; ++k) m.cut[k] = r32(u + 4u * k);
+                    u += 4u * (m.n + 1u);
+                    ++S.nman;
+                }
+            }
+            if (n >= u + 4u && d[u] == 'B' && d[u + 1u] == 'R') {   // the SAMPLE page's folder
+                size_t len = (size_t)d[u + 2u] << 8 | d[u + 3u];
+                if (u + 4u + len <= n) {
+                    std::lock_guard<std::mutex> g(mx_);
+                    pendDir_ = std::string((const char*)d + u + 4u, len);
+                    pendDirOn_ = true;
+                }
+            }
         }
-        set(pEdit, 0.0f);                         // (the editor closed)
+        S.ready.store(true, std::memory_order_release);
+    }
+    void applyStaged()                            // (audio thread)
+    {
+        Staged& S = staged_;
+        if (S.lane) {
+            std::memcpy(undo_, S.undo, sizeof undo_);
+            undoOk_ = S.undoOk;
+        }
+        if (S.ord) {
+            std::memcpy(ordUndo_, S.ordUndo, kOrdSteps);
+            ordUndoOk_ = S.ordUndoOk;
+        }
+        if (S.sl) {
+            for (int k = 0; k < 32; ++k) sl_[k] = S.sls[k];
+            bool was = syncing_;
+            syncing_ = true;                      // (the presets' names as saved, their settings not loaded again)
+            for (int k = 0; k < 32; ++k) set(pPadFx[k], (float)S.padfx[k]);
+            syncing_ = was;
+        }
+        for (int i = 0; i < S.nman; ++i) {
+            const Staged::Man& m = S.man[i];
+            if (m.user) {
+                if (m.idx < kUserSlots) {
+                    ManPend& p = manPend_[m.idx];
+                    p.on = true;
+                    p.len = m.len;
+                    p.n = m.n;
+                    std::memcpy(p.cut, m.cut, sizeof p.cut);
+                }
+            } else if (m.idx < nBank_ && breaks_[(size_t)m.idx].b.len == m.len) {
+                setMan(breaks_[(size_t)m.idx], m.n, m.cut);
+            }
+        }
+        curBreak_ = -1;                           // (the loop and its cut taken anew)
         hearReq_.store(0);
+        waveDirty_ = zoomDirty_ = true;
+        edView_ = false;
+        syncProxies();
         dirty_.store(true);
     }
 
@@ -1904,9 +2556,26 @@ public:
             if (brkReady_[ub - 1].load()) want = nBank_ + ub - 1;
         }
         brkCur_.store(want >= nBank_ ? want - nBank_ : -1);
-        int cut = clampi(getInt(pChops), 0, kChops - 1) | clampi(getInt(pChopMode), 0, 1) << 8;
-        if (want >= 0 && (want != curBreak_ || cut != curCut_)) {
-            const brk_break_t* v = &breaks_[(size_t)want].var[cut >> 8][cut & 0xFF];
+        int mode = clampi(getInt(pChopMode), 0, kChopModes - 1), sens = clampi(getInt(pChopSens), 0, 100);
+        int cut = clampi(getInt(pChops), 0, kChops - 1) | mode << 8;
+        bool recut = false;
+        if (want >= nBank_ && want - nBank_ < kUserSlots) applyPendingMan(want - nBank_);
+        if (want >= 0) {
+            Break& B = breaks_[(size_t)want];
+            if (B.transSens != sens) {           // (CHOP SENS turned: the TRANSIENT cuts again)
+                for (int c = 0; c < kChops; ++c) cutsFromHits(B, CHOP_N[c], sens, B.var[CM_TRANS][c]);
+                B.transSens = sens;
+                recut = mode == CM_TRANS || (mode == CM_MANUAL && !B.hasMan);
+            }
+            if (mode == CM_MANUAL && !B.hasMan) {   // (MANUAL picked, nothing edited yet: the cut shown, to edit)
+                B.man = want == curBreak_ ? cutOf(B, curCut_) : B.var[CM_TRANS][0];
+                B.hasMan = true;
+                recut = true;
+            }
+        }
+        if (want >= 0 && (want != curBreak_ || cut != curCut_ || recut)) {
+            const brk_break_t* v = &cutOf(breaks_[(size_t)want], cut);
+            edView_ = false;                      // (the chop editor's view fitted again)
             if (curBreak_ < 0 || !playing_) brk_set_break(v);
             else brk_swap_break(v);              // (playing: at the next step)
             curBreak_ = want;
@@ -2116,7 +2785,7 @@ public:
     void pushOrder()
     {
         bool on = getBool(pOrdOn);
-        uint32_t ns = curBreak_ >= 0 ? breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].nslices : 1u;
+        uint32_t ns = curBreak_ >= 0 ? cutOf(breaks_[(size_t)curBreak_], curCut_).nslices : 1u;
         for (uint32_t i = 0; i < BRK_MAX_STEPS; ++i) {
             int v = on ? getInt(pOrd[i % kOrdSteps]) : 0;
             brk_step_t st;
@@ -2154,7 +2823,7 @@ public:
             return;
         }
         ordSnapshot();
-        uint32_t ns = curBreak_ >= 0 ? breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].nslices : 16u;
+        uint32_t ns = curBreak_ >= 0 ? cutOf(breaks_[(size_t)curBreak_], curCut_).nslices : 16u;
         for (int i = 0; i < kOrdSteps; ++i) {
             int v = 0;
             if (c == 3) {                        // RANDOM: shuffled slices, some backwards, a few rests, some as the loop
@@ -2175,7 +2844,7 @@ public:
         brk_status_t st;
         brk_status(&st);
         if (st.step < 0) return;
-        uint32_t steps = breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].bars * BRK_STEPS_PER_BAR;
+        uint32_t steps = cutOf(breaks_[(size_t)curBreak_], curCut_).bars * BRK_STEPS_PER_BAR;
         uint32_t at = (uint32_t)st.step + (st.phase >= 0.5f ? 1u : 0u);
         at = (at % (steps ? steps : 16u)) % (uint32_t)kOrdSteps;
         if (!ordTake_) {                         // a take begins: the order before it, for Ord Undo
@@ -2195,7 +2864,62 @@ public:
         if (shown_[slot] == v) return;
         shown_[slot] = v;
         setNormalised(p, (float)v / (float)max);
-        notifyHostParameterChanged(p);
+        notify(p);
+    }
+    // the chop editor's wave: the view's 96 columns (the slice edited amber, the one playing lit, a cut a line), its markers,
+    // its playhead
+    void showZoom(const brk_status_t& st, int playSl, int ed)
+    {
+        const Break& B = breaks_[(size_t)curBreak_];
+        const brk_break_t& v = cutOf(B, curCut_);
+        if (!edView_) fitView();
+        const int z0 = kWaveCols + 16 + 2 * kRows;   // (the display's slots for it)
+        uint32_t A = viewA_, Z = std::max(viewZ_, viewA_ + 1u), W = Z - A;
+        if (zoomDirty_ || playSl != zoomShownPlay_ || ed != zoomShownEd_) {
+            zoomDirty_ = false;
+            zoomShownPlay_ = playSl;
+            zoomShownEd_ = ed;
+            int top = 1;
+            for (uint16_t p : B.peaks) top = std::max(top, (int)p);
+            for (int c = 0; c < kZoomCols; ++c) {
+                uint32_t a = A + (uint32_t)((uint64_t)W * (uint32_t)c / kZoomCols),
+                         z = std::max(a + 1u, A + (uint32_t)((uint64_t)W * (uint32_t)(c + 1) / kZoomCols));
+                int pk = 0;
+                if (z - a < 4u * kPeakHop) {
+                    for (uint32_t i = a; i < z && i < B.pcm.size(); ++i) pk = std::max(pk, std::abs((int)B.pcm[i]));
+                } else {
+                    for (uint32_t i = a / kPeakHop; i <= (z - 1u) / kPeakHop && i < B.peaks.size(); ++i) pk = std::max(pk, (int)B.peaks[i]);
+                }
+                int lv = (int)std::lround(std::sqrt(std::min(1.0, (double)pk / top)) * (kZoomLv - 1));
+                int k = sliceAt(v, a + (z - a) / 2u), stt = k >= 0 && k == ed ? 1 : k >= 0 && k == playSl ? 2 : 0;
+                bool cut = false;
+                for (uint32_t j = 0; j <= v.nslices && !cut; ++j) cut = v.slice[j] >= a && v.slice[j] < z;
+                show(z0 + c, pZw[c], ((cut ? 3 : 0) + stt) * kZoomLv + lv, kZoomFrames - 1);
+            }
+        }
+        auto col = [&](uint32_t at, bool end) {
+            if (at < A || at > Z || (!end && at == Z)) return kZoomCols;
+            return std::min(kZoomCols - 1, (int)((uint64_t)(at - A) * kZoomCols / W));
+        };
+        bool has = ed >= 0 && ed < (int)v.nslices;
+        show(kShown - 8, pZStart, has ? col(v.slice[ed], false) : kZoomCols, kZoomCols);
+        show(kShown - 7, pZEnd, has ? col(v.slice[ed + 1], true) : kZoomCols, kZoomCols);
+        int zp = kZoomCols;
+        if (curBreak_ >= 0 && (st.playing || st.key >= 0) && st.pos >= 0.0f) zp = col((uint32_t)st.pos, false);
+        show(kShown - 6, pZPos, zp, kZoomCols);
+        // the knobs' and the info's texts: their values change whenever their texts do
+        int s0 = has ? (int)v.slice[ed] : -1, e0 = has ? (int)v.slice[ed + 1] : -1;
+        edRate_.store((int)(v.rate ? v.rate : 44100u));
+        edN_.store((int)v.nslices);
+        edMode_.store(curCut_ >> 8 & 3);
+        edSl_.store(has ? ed : -1);
+        if (s0 != edS_.load() || e0 != edE_.load()) {
+            edS_.store(s0);
+            edE_.store(e0);
+            notify(pCutStart);
+            notify(pCutEnd);
+        }
+        show(kShown - 5, pCutInfo, (int)((uint32_t)(cutGen_.load() * 7 + (has ? ed : 40) * 13 + (curCut_ >> 8) * 3 + v.nslices) % 998u) + 1, 999);
     }
     void showDisplay(const brk_status_t& st)
     {
@@ -2207,24 +2931,28 @@ public:
             waveShownEd_ = ed;
             waveShownPlay_ = playSl;
             const Break& b = breaks_[(size_t)curBreak_];
-            const brk_break_t& v = b.var[curCut_ >> 8][curCut_ & 0xFF];
+            const brk_break_t& v = cutOf(b, curCut_);
             for (int c = 0; c < kWaveCols; ++c) {
-                uint32_t at = (uint32_t)((uint64_t)v.len * (uint32_t)c / kWaveCols + v.len / kWaveCols / 2u), k = 0;
-                while (k + 1u < v.nslices && v.slice[k + 1u] <= at) ++k;
-                waveSlice_[c] = (uint8_t)k;       // (a touch on the column: this slice)
+                uint32_t a = (uint32_t)((uint64_t)v.len * (uint32_t)c / kWaveCols),
+                         z = (uint32_t)((uint64_t)v.len * (uint32_t)(c + 1) / kWaveCols);
+                int k = sliceAt(v, a + (z - a) / 2u);
+                waveSlice_[c] = (uint8_t)(k < 0 ? 255 : k);   // (a touch on the column: this slice)
+                bool cut = false;                  // (a cut in the column: a line drawn on it)
+                for (uint32_t j = 0; j <= v.nslices && !cut; ++j)
+                    cut = v.slice[j] >= a && v.slice[j] < z && !(j == 0u && v.slice[j] == 0u) && v.slice[j] < v.len;
                 int lv = (int)std::lround(std::sqrt(b.wave[c]) * (kWaveLv - 1));   // (heard rather than measured)
-                int col = (int)k == playSl ? kWaveHues : (int)k == ed ? kWaveHues + 1 : b.hue[c];
-                show(c, pWave[c], col * kWaveLv + lv, kWaveColours * kWaveLv - 1);
+                int col = k >= 0 && k == playSl ? kWaveHues : k >= 0 && k == ed ? kWaveHues + 1 : b.hue[c];
+                show(c, pWave[c], ((cut ? kWaveColours : 0) + col) * kWaveLv + lv, 2 * kWaveColours * kWaveLv - 1);
             }
             show(kWaveCols + 4, pSlCount, (int)v.nslices, 32);
             if (full) {
                 setNormalised(pInfo, getNormalised(pInfo) > 0.5f ? 0.0f : 1.0f);   // (its text anew)
-                notifyHostParameterChanged(pInfo);
+                notify(pInfo);
             }
         }
         int pos = kWaveCols, step = 0, bar = 0;
         if (live) {
-            const brk_break_t& v = breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF];
+            const brk_break_t& v = cutOf(breaks_[(size_t)curBreak_], curCut_);
             float p = st.pos;
             if (p >= 0.0f && v.len) pos = std::min(kWaveCols - 1, (int)(p / (float)v.len * kWaveCols));
             if (st.playing && st.step >= 0) {
@@ -2233,6 +2961,7 @@ public:
             }
         }
         show(kWaveCols, pPlayPos, pos, kWaveCols);
+        if (curBreak_ >= 0) showZoom(st, playSl, ed);
         show(kWaveCols + 1, pPlaySlice, playSl + 1, 32);
         show(kWaveCols + 2, pPlayStep, step, kOrdSteps);
         show(kWaveCols + 3, pBarStep, bar, 16);
@@ -2296,6 +3025,11 @@ public:
         float* outL = ctx.outputs[0];
         float* outR = ctx.numOutputs > 1 ? ctx.outputs[1] : ctx.outputs[0];
         int n = ctx.numFrames;
+        t_audio = true;                        // (this thread's: the pages' logic runs here)
+        if (owner_ && engineReady_ && !breaks_.empty()) {
+            pqDrain();                         // the changes from the MPC's screen, in their order
+            if (staged_.ready.exchange(false, std::memory_order_acq_rel)) applyStaged();
+        }
         if (!owner_ || !engineReady_ || breaks_.empty()) {
             std::fill(outL, outL + n, 0.0f);
             std::fill(outR, outR + n, 0.0f);
@@ -2323,12 +3057,12 @@ public:
             set(pSlNext, 0.0f);
             set(pSlAll, 0.0f);
             set(pSlReset, 0.0f);
-            for (int i : {pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset}) notifyHostParameterChanged(i);
+            for (int i : {pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset}) notify(i);
         }
         int sa = selAsk_.exchange(0);          // a folder opened: the browse knob on its first row
         if (sa > 0) {
             set(pBrSel, (float)(sa - 1));
-            notifyHostParameterChanged(pBrSel);
+            notify(pBrSel);
         }
         browseButtons();
         if (dirty_.exchange(false, std::memory_order_acq_rel)) applyAll();
@@ -2361,13 +3095,19 @@ public:
         playing_ = play;
         if (!play || getInt(pChopRec) == 0 || (getInt(pChopRec) == 1 && !recNow_)) ordTake_ = false;   // (a take ends)
         float sp16 = 44100.0f * 15.0f / bpm;
+        if (edHear_ > 0 && (edHear_ -= n) <= 0 && !playing_ && editIdx() >= 0)
+            hearReq_.store(editIdx() + 1);       // (the chop editor, stopped: the slice heard as it is now)
         int hr = hearReq_.exchange(0, std::memory_order_acq_rel);
         if (hr >= 1 && hr <= 32) {               // a slice touched or HEAR: its pad pressed for its length
             if (hearKey_ >= 0) brk_key(hearKey_, 0);
             hearKey_ = hr - 1;
             const SliceSet c = sl_[hearKey_];
-            float steps = curBreak_ >= 0 ? (float)(breaks_[(size_t)curBreak_].var[curCut_ >> 8][curCut_ & 0xFF].bars *
-                                                   BRK_STEPS_PER_BAR) / (float)std::max(1u, sliceCount()) : 1.0f;
+            float steps = 1.0f;                  // (its own length, in 16ths: the cuts may be anywhere)
+            if (curBreak_ >= 0) {
+                const brk_break_t& v = cutOf(breaks_[(size_t)curBreak_], curCut_);
+                if (hearKey_ < (int)v.nslices && v.len)
+                    steps = (float)(v.slice[hearKey_ + 1] - v.slice[hearKey_]) * (float)(v.bars * BRK_STEPS_PER_BAR) / (float)v.len;
+            }
             float len = std::min(4.0f, std::max(1.0f, BRK_KEY_SLICES[clampi(c.len, 0, (int)BRK_KEY_LENS - 1)]));
             hearLeft_ = (int)(steps * len * sp16);
             brk_key(hearKey_, 1);
@@ -2455,7 +3195,8 @@ public:
         brk_status(&st);
         {                                          // the break's level, eased (no zipper), on the break and its throws
             float want = (float)getInt(pBrkLvl) * (sound_ ? 0.01f : 0.01585f);
-            if (getBool(pVel) && (st.key >= 0 || padsHeld_) && hearKey_ < 0) want *= vel_;   // a pad's slice: its velocity
+            if (getBool(pVel) && (st.key >= 0 || padsHeld_ || !st.playing) && hearKey_ < 0)
+                want *= vel_;                      // a pad's slice: its velocity (the loop stopped: its tail too)
             for (uint32_t i = 0; i < m; ++i) {
                 brkLvl_ += (want - brkLvl_) * 0.002f;
                 mono[i] *= brkLvl_;
@@ -2542,8 +3283,9 @@ public:
             limL_[limW_] = l[i];
             limR_[limW_] = r[i];
             limW_ = (limW_ + 1) % kLimLA;
-            L[i] = softLim(dl * limG_) * master;
-            R[i] = softLim(dr * limG_) * master;
+            float ol = softLim(dl * limG_) * master, orr = softLim(dr * limG_) * master;
+            L[i] = std::fabs(ol) < 1e-20f ? 0.0f : ol;   // (nothing tiny out: some hosts slow down on denormals)
+            R[i] = std::fabs(orr) < 1e-20f ? 0.0f : orr;
         }
         dispAge_ += m;
         if (dispAge_ >= 1323u) {                  // (30 ms)
@@ -2605,7 +3347,37 @@ private:
     uint32_t padsHeld_ = 0u;                  // the slice pads held (B01 bit 0 .. C16 bit 31), the last one pressed
     int padLast_ = -1;                    // (a slice's pad opened it: not heard again)
     int shown_[kShown];                       // what the display shows, as last told to the MPC (-1: not yet)
-    int waveShownEd_ = -2, waveShownPlay_ = -2;
+    int waveShownEd_ = -2, waveShownPlay_ = -2, zoomShownEd_ = -2, zoomShownPlay_ = -2;
+    // the chop editor (audio thread), and what its texts show (read by the MPC's thread)
+    bool edView_ = false, zoomDirty_ = true;
+    int edFocus_ = 0, edHear_ = 0;
+    uint32_t viewA_ = 0u, viewZ_ = 1u;
+    std::atomic<int> edS_{-1}, edE_{-1}, edRate_{44100}, edN_{0}, edMode_{0}, edSl_{-1}, cutGen_{0};
+    ManPend manPend_[kUserSlots];
+    // parameter changes from other threads, for the audio thread (pqPush, pqDrain); the MPC told of values (notify)
+    PQ pq_[kPQ];
+    std::atomic<uint32_t> pqW_{0u};
+    uint32_t pqR_ = 0u;
+    std::atomic<bool> pqLost_{false};
+    static constexpr int kStagedMan = 96;
+    struct Staged                                 // a project's extra state, read on the MPC's thread (loadExtraState)
+    {
+        std::atomic<bool> ready{false};
+        bool lane = false, ord = false, sl = false, undoOk = false, ordUndoOk = false;
+        uint8_t undo[48] = {}, ordUndo[kOrdSteps] = {}, padfx[32] = {};
+        SliceSet sls[32];
+        struct Man
+        {
+            bool user = false;
+            int idx = 0;
+            uint32_t len = 0u, n = 0u, cut[BRK_MAX_SLICES + 1] = {};
+        } man[kStagedMan];
+        int nman = 0;
+    } staged_;
+    std::string pendDir_;
+    bool pendDirOn_ = false;
+    static constexpr int kNtfWords = 16;
+    std::atomic<uint64_t> ntf_[kNtfWords] = {};
     std::vector<Break> breaks_;
     int nBank_ = 0;                          // breaks_: the bank's, then the player's 32 places
     std::vector<UserSample> smps_;           // the player's 32 one-shots' places

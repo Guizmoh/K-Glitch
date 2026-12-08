@@ -30,7 +30,7 @@ build() {   # build TARGET CC CXX FLAGS... -> $OUT/TARGET/kglitch.so
     objs=""
     for f in $DSP; do
         $cc -std=c99 -O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -Wall -Iapp/dsp "$@" \
-            -DBRK_SLICE_SET=32u -DBRK_SLICE_FILTER -c app/dsp/$f.c -o "$d/$f.o"
+            -DBRK_SLICE_SET=32u -DBRK_SLICE_FILTER -DBRK_FREE_CUTS -c app/dsp/$f.c -o "$d/$f.o"
         objs="$objs $d/$f.o"
     done
     if [ "$t" != native ]; then   # the C23 entry points of glibc 2.38+, answered in the plugin (vst/src/glibc_compat.c)
@@ -38,7 +38,7 @@ build() {   # build TARGET CC CXX FLAGS... -> $OUT/TARGET/kglitch.so
         objs="$objs $d/glibc_compat.o"
     fi
     $cxx -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections \
-        -fdata-sections -Wall -Wextra -Wno-unused-parameter -DBRK_SLICE_SET=32u -DBRK_SLICE_FILTER -Ivst/sdk/framework -Iapp/dsp "$@" \
+        -fdata-sections -Wall -Wextra -Wno-unused-parameter -DBRK_SLICE_SET=32u -DBRK_SLICE_FILTER -DBRK_FREE_CUTS -Ivst/sdk/framework -Iapp/dsp "$@" \
         vst/src/kglitch_vst.cpp $objs -o "$d/kglitch.so" $LDX
 }
 

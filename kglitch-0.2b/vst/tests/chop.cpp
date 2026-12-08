@@ -13,15 +13,19 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <set>
+#include <thread>
+#include <chrono>
 #include <string>
 #include <vector>
 
 static VstTimeInfo ti;
 static std::set<int> told;                    // the parameters the plugin told the host of (audioMasterAutomate)
+static std::mutex toldM;                      // (told by the plugin's worker)
 static VstIntPtr host(AEffect*, VstInt32 op, VstInt32 index, VstIntPtr, void*, float)
 {
-    if (op == audioMasterAutomate) told.insert(index);
+    if (op == audioMasterAutomate) { std::lock_guard<std::mutex> g(toldM); told.insert(index); }
     if (op == audioMasterVersion) return 2400;
     if (op == audioMasterGetTime) return (VstIntPtr)&ti;
     return 0;
@@ -52,6 +56,9 @@ static std::string D(int i)
 }
 #define CHECKU(cond, msg) do { bool ok_ = (cond); check(ok_, msg); } while (0)
 static void setChoice(int i, int k, int n) { fx->setParameter(fx, i, (float)k / (float)(n - 1)); }
+// a wave column's colour (its value: (cut * 8 + colour) * 14 + level)
+static int hueOf(int i) { return (int)std::lround(fx->getParameter(fx, i) * 223.0f) % 112 / 14; }
+static bool cutIn(int i) { return (int)std::lround(fx->getParameter(fx, i) * 223.0f) >= 112; }
 
 // render sec seconds playing at 170 BPM; each 20 ms call probe(); note n (if >= 0) pressed at noteAt seconds
 template <class F> static std::vector<float> render(double sec, F probe, int n = -1, double noteAt = 0.0, int hold = 20,
@@ -122,17 +129,20 @@ int main(int argc, char** argv)
     check(posSeen.size() > 30, "the playhead moves across the wave (" + std::to_string(posSeen.size()) + " columns)");
     check(stepSeen.size() >= 32, "Play Step counts the order's 32 steps (" + std::to_string(stepSeen.size()) + ")");
     std::set<int> hues;
-    for (int c = 0; c < 64; ++c) hues.insert((int)std::lround(fx->getParameter(fx, w1 + c) * 111.0f) / 14);
+    for (int c = 0; c < 64; ++c) hues.insert(hueOf(w1 + c));
     check(hues.size() >= 3, "the wave is coloured by its bands (" + std::to_string(hues.size()) + " colours)");
     {
         int lit = 0;
-        render(1.0, [&] { for (int c = 0; c < 64; ++c) lit += (int)std::lround(fx->getParameter(fx, w1 + c) * 111.0f) / 14 == 6; });
+        render(1.0, [&] { for (int c = 0; c < 64; ++c) lit += hueOf(w1 + c) == 6; });
         check(lit > 0, "the slice playing is lit on the wave (" + std::to_string(lit) + ")");
     }
-    check(told.count(pos) && told.count(w1) && told.count(step), "the display is told to the MPC (" +
-                                                                    std::to_string(told.size()) + " parameters)");
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));   // (the worker tells the MPC every 10 ms)
+    std::set<int> toldNow;
+    { std::lock_guard<std::mutex> g(toldM); toldNow = told; }
+    check(toldNow.count(pos) && toldNow.count(w1) && toldNow.count(step), "the display is told to the MPC (" +
+                                                                    std::to_string(toldNow.size()) + " parameters)");
     bool autoOk = true;
-    for (int i : told) autoOk = autoOk && fx->dispatcher(fx, effCanBeAutomated, i, 0, nullptr, 0.0f) == 0;
+    for (int i : toldNow) autoOk = autoOk && fx->dispatcher(fx, effCanBeAutomated, i, 0, nullptr, 0.0f) == 0;
     check(autoOk, "what the plugin tells the MPC is never automated");
 
     // 2. the order: every step slice 5 -> only slice 5 sounds
@@ -161,11 +171,11 @@ int main(int argc, char** argv)
     int top = 0;
     for (auto& s : sl) if (s.size() > 3) top = std::max(top, std::atoi(s.c_str() + 3));
     check(top == 8, "SLICES 8: slices up to " + std::to_string(top) + " (" + D(info) + ")");
-    setChoice(mode, 1, 2);
+    setChoice(mode, 1, 4);
     render(0.5, [] {});
     check(D(info).find("8 SL HITS") != std::string::npos, "HITS: " + D(info));
     setChoice(slices, 0, 7);
-    setChoice(mode, 0, 2);
+    setChoice(mode, 0, 4);
 
     // 4. CHOP REC ALWAYS: slice pad 3 (note 55) pressed while playing goes into the order; Ord Undo takes it back
     fx->setParameter(fx, clr, 1.0f);
@@ -200,7 +210,7 @@ int main(int argc, char** argv)
     check(D(edit) == "SLICE 6  PAD B06", "a touch on the wave's column 11 edits " + D(edit));
     check(D(sfx) == "OFF" && D(lvl).find("100") == 0, "the editor shows slice 6: " + D(sfx) + ", level " + D(lvl));
     render(0.1, [] {});
-    int w11 = (int)std::lround(fx->getParameter(fx, w1 + 11) * 111.0f) / 14, w30 = (int)std::lround(fx->getParameter(fx, w1 + 30) * 111.0f) / 14;
+    int w11 = hueOf(w1 + 11), w30 = hueOf(w1 + 30);
     check(w11 == 7 && w30 != 7, "the wave shows slice 6 in the editor's colour (" + std::to_string(w11) + ", " +
                                     std::to_string(w30) + ")");
     fx->setParameter(fx, lvl, 0.2f);
@@ -229,7 +239,7 @@ int main(int argc, char** argv)
     render(0.05, [] {});
     check(D(padfx[5]) == "OFF" && D(sfx) == "OFF" && D(lvl).find("100") == 0, "RESET: slice 6 " + D(padfx[5]) + ", level " + D(lvl));
     fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)saved.size(), saved.data(), 0.0f);
-    check(D(edit) == "--", "a project loaded: the editor closed (" + D(edit) + ")");
+    check(D(edit) == "SLICE 6  PAD B06", "a project loaded: the editor where it was (" + D(edit) + ")");
     setChoice(touch, 11, 65);
     check(D(padfx[5]) == "CUSTOM" && D(sfx) == "ECHO" && D(lvl).find("15") == 0,
           "a project loaded: slice 6 as saved (" + D(padfx[5]) + ", " + D(sfx) + ", level " + D(lvl) + ")");
@@ -294,6 +304,91 @@ int main(int argc, char** argv)
         check(fx->dispatcher(fx, effCanBeAutomated, sfilt, 0, nullptr, 0.0f) == 0, "the editor's own knobs never automated");
     }
 
+    // 9. TRANSIENT: the loop cut on its hits (its 8ths here); CHOP SENS; the chop editor: a slice's start moved (its
+    //    neighbour's end with it: MANUAL), SPLIT, MERGE, SNAP TO HIT, the cut kept with the project, AUTO CHOP
+    {
+        int sens = P("Chop Sens"), cst = P("Slice Start"), cen = P("Slice End"), zoom = P("Zoom"), split = P("Split"),
+            merge = P("Merge"), snap = P("Snap To Hit"), autoc = P("Auto Chop"), cinfo = P("Cut Info"), zs = P("Zoom Start"),
+            zz = P("Zoom 1");
+        auto nSl = [&] { std::string i = D(info); size_t k = i.find(" SL"); size_t b = i.rfind("  ", k);
+                         return k == std::string::npos || b == std::string::npos ? -1 : std::atoi(i.c_str() + b + 2); };
+        fx->setParameter(fx, edit, 0.0f);
+        setChoice(mode, 2, 4);
+        setChoice(slices, 0, 7);
+        render(0.3, [] {});
+        int nAuto = nSl();
+        check(D(mode) == "TRANSIENT" && nAuto == 16, "TRANSIENT, AUTO: the loop's 16 hits (" + D(info) + ")");
+        fx->setParameter(fx, sens, 0.0f);
+        render(0.1, [] {});
+        int nLow = nSl();
+        fx->setParameter(fx, sens, 0.5f);
+        render(0.1, [] {});
+        check(nLow >= 4 && nLow < nAuto, "CHOP SENS 0: the loudest hits alone (" + std::to_string(nLow) + " slices)");
+        check(nSl() == nAuto, "CHOP SENS 50 again: " + std::to_string(nSl()) + " slices");
+        setChoice(slices, 2, 7);
+        render(0.1, [] {});
+        check(nSl() == 8, "TRANSIENT, SLICES 8: the 8 strongest hits (" + D(info) + ")");
+        setChoice(slices, 0, 7);
+        render(0.1, [] {});
+
+        // the editor on slice 5: FIT SLICE; its start moved earlier by the knob
+        setChoice(zoom, 0, 8);
+        setChoice(edit, 5, 33);
+        render(0.1, [] {});
+        double s0 = std::atof(D(cst).c_str()), e0 = std::atof(D(cen).c_str());
+        float k0 = fx->getParameter(fx, cst);
+        check(e0 > s0 && s0 > 0.0 && k0 > 0.05f && k0 < 0.5f, "EDIT slice 5: " + D(cst) + " to " + D(cen) + " (" + D(cinfo) + ")");
+        check(fx->getParameter(fx, zs) < 1.0f && fx->getParameter(fx, zz) >= 0.0f, "the zoom shows its start marker");
+        fx->setParameter(fx, cst, k0 * 0.5f);
+        render(0.1, [] {});
+        double s1 = std::atof(D(cst).c_str());
+        check(s1 < s0 - 0.005 && D(mode) == "MANUAL" && D(cinfo).find("MANUAL") != std::string::npos,
+              "START moved: " + D(cst) + " (was " + std::to_string(s0) + "), " + D(mode) + " (" + D(cinfo) + ")");
+        setChoice(edit, 4, 33);
+        render(0.05, [] {});
+        check(std::fabs(std::atof(D(cen).c_str()) - s1) < 0.0005, "slice 4 ends where 5 starts now (" + D(cen) + ")");
+        setChoice(edit, 5, 33);
+        render(0.05, [] {});
+        fx->setParameter(fx, snap, 1.0f);
+        render(0.05, [] {});
+        check(std::fabs(std::atof(D(cst).c_str()) - s0) < 0.003, "SNAP TO HIT: back on its hit (" + D(cst) + ")");
+        check(fx->getParameter(fx, snap) < 0.5f, "SNAP TO HIT goes back up");
+        fx->setParameter(fx, cst, k0 * 0.5f);
+        render(0.05, [] {});
+        s1 = std::atof(D(cst).c_str());
+
+        // SPLIT, MERGE
+        fx->setParameter(fx, split, 1.0f);
+        render(0.05, [] {});
+        check(nSl() == nAuto + 1, "SPLIT: " + std::to_string(nSl()) + " slices");
+        double sEnd = std::atof(D(cen).c_str());
+        check(sEnd > s1 && sEnd < e0, "SPLIT: slice 5 ends inside (" + D(cst) + " to " + D(cen) + ")");
+        fx->setParameter(fx, merge, 1.0f);
+        render(0.05, [] {});
+        check(nSl() == nAuto && std::fabs(std::atof(D(cen).c_str()) - e0) < 0.0005, "MERGE: " + std::to_string(nSl()) +
+                                                                                       " slices, slice 5 to " + D(cen));
+        // the cut kept with the project; AUTO CHOP lets it go
+        void* c9 = nullptr;
+        VstIntPtr n9 = fx->dispatcher(fx, effGetChunk, 0, 0, &c9, 0.0f);
+        std::vector<uint8_t> sv9((uint8_t*)c9, (uint8_t*)c9 + n9);
+        fx->setParameter(fx, autoc, 1.0f);
+        render(0.1, [] {});
+        check(D(mode) == "TRANSIENT" && std::fabs(std::atof(D(cst).c_str()) - s0) < 0.0005,
+              "AUTO CHOP: TRANSIENT again, slice 5 from " + D(cst));
+        fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)sv9.size(), sv9.data(), 0.0f);
+        render(0.2, [] {});
+        check(D(mode) == "MANUAL" && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005,
+              "a project loaded: its own cut again (" + D(mode) + ", slice 5 from " + D(cst) + ")");
+        std::set<std::string> heard;
+        render(3.0, [&] { heard.insert(D(slice)); });
+        check(heard.size() > 8, "the cut played (" + std::to_string(heard.size()) + " slices seen)");
+        fx->setParameter(fx, autoc, 1.0f);
+        fx->setParameter(fx, edit, 0.0f);
+        setChoice(mode, 0, 4);
+        setChoice(slices, 0, 7);
+        render(0.1, [] {});
+    }
+
     // 8. the SAMPLE page: the drive browsed, a loop and a clap loaded from it; the exports; LOOP PLAY; the velocity;
     //    the places loaded again with the project
     {
@@ -342,15 +437,16 @@ int main(int argc, char** argv)
         touch(rowOf("dnb loop 172.wav"));
         CHECKU(until([&] { return D(ub) == "DNB LOOP 172"; }, 5.0), "loaded as a break: User Break " + D(ub) + " (" + D(info) + ")");
         render(0.3, [] {});
-        check(D(info) == "BREAK 2: DNB LOOP 172 172" && D(P("Loop Info")).find("172.0 BPM  1 BAR") == 0,
-              "it plays: " + D(P("Loop Info")));
+        check(D(info) == "BREAK 2: DNB LOOP 172 172" && D(P("Loop Info")).find("172.0 BPM  1 BAR  8 SL") == 0,
+              "it plays, chopped on its 8 hits: " + D(P("Loop Info")));
+        check(D(mode) == "TRANSIENT" && D(slices) == "AUTO", "an import chops on the hits: " + D(mode) + " " + D(slices));
         setChoice(to, 3, 4);
         touch(rowOf("clap one.wav"));
         CHECKU(until([&] { return D(clapS) == "CLAP ONE"; }, 5.0), "loaded as the clap's one-shot: " + D(clapS));
         fx->setParameter(fx, up, 1.0f);
         CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "FOLDER UP: " + D(path));
 
-        // EXPORT MIDI: the order as notes (slice 5, a rest, then the loop's own slices 3..16)
+        // EXPORT MIDI: the order as notes (slice 5, a rest, then the loop's own slices on the 8ths: 2..8)
         for (int i = 0; i < 32; ++i) setChoice(ord[i], 0, 66);
         setChoice(ord[0], 2 + 4, 66);
         setChoice(ord[1], 1, 66);
@@ -363,21 +459,22 @@ int main(int argc, char** argv)
         int ons = 0, first = -1;
         for (size_t i = 22; i + 2 < m.size(); ++i)
             if (m[i] == 0x90 && m[i + 2] == 100) { ++ons; if (first < 0) first = m[i + 1]; }
-        check(m.size() > 22 && m[0] == 'M' && m[1] == 'T' && ons == 15 && first == 57,
+        check(m.size() > 22 && m[0] == 'M' && m[1] == 'T' && ons == 8 && first == 57,
               "the .mid: " + std::to_string(ons) + " notes, the first " + std::to_string(first) + " (" + mid + ")");
         fx->setParameter(fx, expS, 1.0f);
-        CHECKU(until([&] { return D(info) == "16 SLICES IN K-GLITCH/EXPORTS"; }, 3.0), "EXPORT SLICES: " + D(info));
+        CHECKU(until([&] { return D(info) == "8 SLICES IN K-GLITCH/EXPORTS"; }, 3.0), "EXPORT SLICES: " + D(info));
         int wavs = 0;
         if (DIR* dd = opendir((root + "/K-GLITCH/Exports/DNB LOOP 172 SLICES").c_str())) {
             while (dirent* e = readdir(dd)) wavs += std::strstr(e->d_name, ".wav") != nullptr;
             closedir(dd);
         }
-        check(wavs == 16, "16 .wav in its folder (" + std::to_string(wavs) + ")");
+        check(wavs == 8, "8 .wav in its folder (" + std::to_string(wavs) + ")");
         for (int i = 0; i < 32; ++i) setChoice(ord[i], 0, 66);
 
         // LOOP PLAY: PADS ONLY: nothing plays with the MPC but the pads (its sequence); D01 GATE: the loop while D01 held
         setChoice(lplay, 1, 3);
-        double none = rms(render(2.0, [] {}));
+        std::vector<float> nv = render(2.0, [] {});
+        double none = rms(std::vector<float>(nv.begin() + nv.size() / 4, nv.end()));   // (after the loop's last tail)
         double pad = rms(render(2.0, [] {}, 53 + 4, 0.3, 120, 127));
         double soft = rms(render(2.0, [] {}, 53 + 4, 0.3, 120, 20));
         std::printf("      PADS ONLY: MPC playing %.5f, pad B05 %.4f, softly %.4f\n", none, pad, soft);

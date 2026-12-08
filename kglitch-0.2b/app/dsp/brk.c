@@ -340,15 +340,19 @@ static uint8_t frz_set;                  /* (0.9.27: FREEZE holds a slice: only 
                                           * voice sounding (stopped, a gap), latched, it held nothing and kept the break
                                           * quiet for good: now the next slice played is the one frozen) */
 static void freeze_voice(const brk_break_t *b, voice_t *c);
-static void trigger(const brk_break_t *b, int32_t s, int rev)
+static void trigger_at(const brk_break_t *b, int32_t s, int rev, float at)
 {
     if (!b || s < 0 || (uint32_t)s >= b->nslices)
         return;
-    voice_start(b, s, rev, -1.0f, 1.0f);
+    voice_start(b, s, rev, at, 1.0f);
     if (p_gate < 0.999f)                 /* the gate: this much of the slice, then a short fade */
         v[cur].gate_left = p_gate * (float)(b->slice[s + 1] - b->slice[s]);
     if ((pads_now >> PAD_FREEZE & 1u) && !frz_set)
         freeze_voice(b, &v[cur]);        /* (FREEZE on, nothing held yet: this slice) */
+}
+static void trigger(const brk_break_t *b, int32_t s, int rev)
+{
+    trigger_at(b, s, rev, -1.0f);
 }
 
 static brk_keyset_t keyset_of(int32_t s)
@@ -367,6 +371,19 @@ static void key_refresh(lane_t *k, const brk_break_t *b, int32_t s)
 {
     k->set = keyset_of(s);
     k->steps = BRK_KEY_SLICES[k->set.len] * (float)(b->bars * BRK_STEPS_PER_BAR) / (float)b->nslices;
+#ifdef BRK_FREE_CUTS
+    if (s >= 0 && (uint32_t)s < b->nslices && b->len) {   /* (the VST: the slice's own length, cuts being anywhere;
+                                                             * playing, to a quarter of a 16th, in time) */
+        float w = BRK_KEY_SLICES[k->set.len] * (float)(b->slice[s + 1] - b->slice[s]) *
+                  (float)(b->bars * BRK_STEPS_PER_BAR) / (float)b->len;
+        if (p_playing) {
+            w = (float)(int32_t)(w * 4.0f + 0.5f) * 0.25f;
+            if (w < 0.25f)
+                w = 0.25f;
+        }
+        k->steps = w;
+    }
+#endif
 }
 
 /* a repeat of key s's loop: its window from the start, forwards or backwards (the mode, the REVERSE pad) */
@@ -445,6 +462,25 @@ static int32_t fold(const brk_break_t *b, int32_t s)
 }
 
 /* the slice the loop itself plays at step i, or -1 (no slice starts there) */
+#ifdef BRK_FREE_CUTS
+/* (the VST: cuts anywhere, on the loop's hits or the player's own: the slice whose start is nearest step i, and
+ * follow_at the loop's own place at that step, so that the loop followed plays as it is, its hits where they are) */
+static float follow_at = -1.0f;
+static int32_t follow_slice(const brk_break_t *b, uint32_t i)
+{
+    uint32_t steps = b->bars * BRK_STEPS_PER_BAR, p = i % steps, k;
+    float sp = (float)b->len / (float)steps;
+    follow_at = (float)p * sp;
+    for (k = 0; k < b->nslices; k++) {
+        float at = (float)b->slice[k] / sp;
+        if (at >= (float)p + 0.5f)
+            break;
+        if (at >= (float)p - 0.5f)
+            return (int32_t)k;
+    }
+    return -1;
+}
+#else
 static int32_t follow_slice(const brk_break_t *b, uint32_t i)
 {
     uint32_t steps = b->bars * BRK_STEPS_PER_BAR, p = i % steps;
@@ -452,6 +488,7 @@ static int32_t follow_slice(const brk_break_t *b, uint32_t i)
     int32_t prev = p ? (int32_t)((p - 1u) * b->nslices / steps) : -1;
     return f != prev ? f : -1;
 }
+#endif
 
 /* K-GLITCH 0.2b: the CHOP effects (brk.h KGC_*), applied in on_step to the step about to play */
 const char *const KGC_NAME[KGC_N] = {"OFF", "STUTTER", "REPEAT 1/8", "REPEAT 1/4", "REVERSE X", "SKIP", "HALF TIME",
@@ -936,6 +973,10 @@ static void on_step(const brk_break_t *b)
     const brk_step_t *p;
     int32_t s = BRK_NO_SLICE;
     int rev = (pads_now >> PAD_REVERSE) & 1u;
+#ifdef BRK_FREE_CUTS
+    int32_t ff = -2;                     /* the slice followed (the loop's own there), its place in the loop */
+    float fat = -1.0f;
+#endif
     step = (int32_t)(((uint32_t)(step + 1)) % n);
     if (hl && !((uint32_t)step % hl)) {  /* a bar line (a split's halves are its bars): the half asked for */
         half_on = b->split ? p_half : -1;
@@ -979,7 +1020,14 @@ static void on_step(const brk_break_t *b)
             if (m >= 2u && m < BRK_STEPS_PER_BAR)   /* (CHAOS's MATH: the bar's first m 16ths round again) */
                 q = q - q % BRK_STEPS_PER_BAR + q % BRK_STEPS_PER_BAR % m;
             f = follow_slice(b, q);
+#ifdef BRK_FREE_CUTS
+            fat = follow_at;
+#endif
         }
+#ifdef BRK_FREE_CUTS
+        if (p->slice < 0)
+            ff = f;
+#endif
         if (p->slice >= 0)
             s = p->slice;
         else if (f >= 0)
@@ -1025,7 +1073,11 @@ static void on_step(const brk_break_t *b)
     K0->pitch = 0.0f;                    /* the loop's own sound now, not a key's */
     {
         float keep = step_pitch;         /* (trigger leaves it; the random step set its own) */
+#ifdef BRK_FREE_CUTS
+        trigger_at(b, s, rev, s == ff && !rev && rat_count == 0u ? fat : -1.0f);
+#else
         trigger(b, s, rev);
+#endif
         step_pitch = keep;
     }
     if (roll_arm)
