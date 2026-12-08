@@ -33,6 +33,11 @@ static brk_step_t pat[BRK_MAX_STEPS];
 static volatile uint32_t p_keys[BRK_SLICE_SET];   /* the white keys' settings, a brk_keyset_t a word */
 static volatile uint32_t p_slx[BRK_SLICE_SET];    /* each slice's effect, a brk_slicefx_t a word */
 typedef union { uint32_t w; brk_slicefx_t f; } slxword_t;
+#ifdef BRK_SLICE_FILTER
+static volatile uint32_t p_slf[BRK_SLICE_SET];    /* each slice's filter, a brk_slicefilt_t a word (0: none) */
+typedef union { uint32_t w; brk_slicefilt_t f; } slfword_t;
+const char *const BRK_SLF_NAME[BRK_SLF] = {"OFF", "LO-PASS", "HI-PASS", "BAND"};
+#endif
 const char *const BRK_SLX_NAME[BRK_SLX] = {"OFF", "LO-PASS", "HI-PASS", "CRUNCH", "DRIVE", "RING MOD", "ECHO", "VERB"};
 static float *send_echo, *send_verb;     /* the render's throws (brk_sends) */
 typedef union { uint32_t w; brk_keyset_t k; } keyword_t;
@@ -69,6 +74,10 @@ typedef struct {
     float f1, f2, fa1, fa2, fa3, fk;     /* LO-PASS / HI-PASS: a TPT state-variable filter */
     float fq, fstep, fph, fhold;         /* CRUNCH: levels, the rate's step, phase, held; RING: fstep, fph, fq = mix */
     float fg;                            /* DRIVE: gain */
+#ifdef BRK_SLICE_FILTER
+    uint8_t flt;                         /* its filter (SLF_*), after the effect: a TPT state-variable filter */
+    float g1, g2, ga1, ga2, ga3, gk;
+#endif
 } voice_t;
 
 static voice_t v[2];
@@ -216,6 +225,27 @@ static void voice_fx(voice_t *n, const brk_break_t *b, int32_t s)
     default:
         break;
     }
+#ifdef BRK_SLICE_FILTER
+    {
+        slfword_t w;
+        w.w = (s >= 0 && (uint32_t)s < BRK_SLICE_SET) ? p_slf[s] : 0u;
+        n->flt = w.f.type < BRK_SLF ? w.f.type : SLF_OFF;
+        n->g1 = n->g2 = 0.0f;
+        if (n->flt != SLF_OFF) {
+            float c = (float)(w.f.cutoff > 100u ? 100u : w.f.cutoff) * 0.01f;
+            float r = (float)(w.f.res > 100u ? 100u : w.f.res) * 0.01f;
+            float hz = 30.0f * brk_exp2f(c * 9.06f);
+            float g;
+            if (hz > 0.45f * (float)BRK_SR)
+                hz = 0.45f * (float)BRK_SR;
+            g = brk_tan_pi(hz / (float)BRK_SR);
+            n->gk = 2.0f - 1.9f * r;
+            n->ga1 = 1.0f / (1.0f + g * (g + n->gk));
+            n->ga2 = g * n->ga1;
+            n->ga3 = g * n->ga2;
+        }
+    }
+#endif
 }
 
 /* the voice's sample through its slice effect (the ECHO and VERB throws are taken from it after) */
@@ -252,6 +282,14 @@ static inline float voice_fx_run(voice_t *o, float x)
     default:
         break;
     }
+#ifdef BRK_SLICE_FILTER
+    if (o->flt != SLF_OFF) {
+        float v3 = x - o->g2, v1 = o->ga1 * o->g1 + o->ga2 * v3, v2 = o->g2 + o->ga2 * o->g1 + o->ga3 * v3;
+        o->g1 = 2.0f * v1 - o->g1;
+        o->g2 = 2.0f * v2 - o->g2;
+        x = o->flt == SLF_LOPASS ? v2 : o->flt == SLF_HIPASS ? x - o->gk * v1 - v2 : v1 * o->gk;
+    }
+#endif
     return x * o->lvl;
 }
 
@@ -1480,6 +1518,10 @@ BRK_COLD void brk_init(void)
         brk_slicefx_defaults(&f);
         for (k = 0; k < BRK_SLICE_SET; k++)
             brk_slicefx(k, &f);
+#ifdef BRK_SLICE_FILTER
+        for (k = 0; k < BRK_SLICE_SET; k++)
+            p_slf[k] = 0u;
+#endif
     }
     q_r = q_w;
     p_gen.complexity = 0.0f;
@@ -1529,6 +1571,16 @@ BRK_COLD void brk_slicefx(uint32_t slice, const brk_slicefx_t *f)
     u.f = *f;
     p_slx[slice] = u.w;                  /* one word */
 }
+#ifdef BRK_SLICE_FILTER
+BRK_COLD void brk_slicefilt(uint32_t slice, const brk_slicefilt_t *f)
+{
+    slfword_t u;
+    if (slice >= BRK_SLICE_SET)
+        return;
+    u.f = *f;
+    p_slf[slice] = u.w;
+}
+#endif
 
 void brk_sends(float *echo, float *verb)
 {

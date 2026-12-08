@@ -114,6 +114,17 @@ typedef struct {
     uint8_t tone;                        /* the filters' resonance; RING's mix */
     uint8_t level;                       /* the slice's level */
 } brk_slicefx_t;                         /* 4 bytes: a word to the render */
+#ifdef BRK_SLICE_FILTER                  /* K-GLITCH for MPC: each slice's own filter too, after its effect (the FM-1 has none) */
+enum { SLF_OFF, SLF_LOPASS, SLF_HIPASS, SLF_BANDPASS, BRK_SLF };
+extern const char *const BRK_SLF_NAME[BRK_SLF];
+typedef struct {
+    uint8_t type;                        /* SLF_* */
+    uint8_t cutoff;                      /* 0..100: 30 Hz .. 16 kHz */
+    uint8_t res;                         /* 0..100 */
+    uint8_t rsv;
+} brk_slicefilt_t;                       /* 4 bytes: a word to the render */
+void brk_slicefilt(uint32_t slice, const brk_slicefilt_t *f);   /* main loop; the slice's next hit follows it */
+#endif
 extern const char *const BRK_KEY_MODE_NAME[BRK_KEY_MODES];
 extern const char *const BRK_GATE_DIV_NAME[BRK_GATE_DIVS];
 

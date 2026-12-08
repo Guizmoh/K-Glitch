@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // K-GLITCH for MPC: CHOP end to end, through the native build as the MPC loads it (vst/tests/chop.sh): the order plays
 // the slices asked, SLICES cuts the loop, CHOP REC writes the pads into the order, PAD FX changes a slice, the display
-// (playhead, slice, step, wave, spectrum) follows the sound, the slice editor (a touch on the wave) edits its slice.
+// (playhead, slice, step, the wave's colours) follows the sound and is told to the MPC, the slice editor (a touch on the
+// wave, or a slice's pad) edits its slice, its filter included.
 #include "mpc_vst2_abi.h"
 
 #include <dlfcn.h>
@@ -13,8 +14,10 @@
 #include <vector>
 
 static VstTimeInfo ti;
-static VstIntPtr host(AEffect*, VstInt32 op, VstInt32, VstIntPtr, void*, float)
+static std::set<int> told;                    // the parameters the plugin told the host of (audioMasterAutomate)
+static VstIntPtr host(AEffect*, VstInt32 op, VstInt32 index, VstIntPtr, void*, float)
 {
+    if (op == audioMasterAutomate) told.insert(index);
     if (op == audioMasterVersion) return 2400;
     if (op == audioMasterGetTime) return (VstIntPtr)&ti;
     return 0;
@@ -112,9 +115,19 @@ int main(int argc, char** argv)
     check(fx->getParameter(fx, w1) > 0.0f, "the wave is drawn (Wave 1 " + D(w1) + ")");
     check(posSeen.size() > 30, "the playhead moves across the wave (" + std::to_string(posSeen.size()) + " columns)");
     check(stepSeen.size() >= 32, "Play Step counts the order's 32 steps (" + std::to_string(stepSeen.size()) + ")");
-    float spec = 0.0f;
-    for (int b = 1; b <= 16; ++b) spec += fx->getParameter(fx, P(("Spec " + std::to_string(b)).c_str()));
-    check(spec > 1.0f, "the spectrum shows the sound (sum " + std::to_string(spec) + ")");
+    std::set<int> hues;
+    for (int c = 0; c < 64; ++c) hues.insert((int)std::lround(fx->getParameter(fx, w1 + c) * 111.0f) / 14);
+    check(hues.size() >= 3, "the wave is coloured by its bands (" + std::to_string(hues.size()) + " colours)");
+    {
+        int lit = 0;
+        render(1.0, [&] { for (int c = 0; c < 64; ++c) lit += (int)std::lround(fx->getParameter(fx, w1 + c) * 111.0f) / 14 == 6; });
+        check(lit > 0, "the slice playing is lit on the wave (" + std::to_string(lit) + ")");
+    }
+    check(told.count(pos) && told.count(w1) && told.count(step), "the display is told to the MPC (" +
+                                                                    std::to_string(told.size()) + " parameters)");
+    bool autoOk = true;
+    for (int i : told) autoOk = autoOk && fx->dispatcher(fx, effCanBeAutomated, i, 0, nullptr, 0.0f) == 0;
+    check(autoOk, "what the plugin tells the MPC is never automated");
 
     // 2. the order: every step slice 5 -> only slice 5 sounds
     for (int i = 0; i < 32; ++i) setChoice(ord[i], 2 + 4, 66);
@@ -122,7 +135,7 @@ int main(int argc, char** argv)
     render(2.0, [&] { sl.insert(D(slice)); });
     std::string all;
     for (auto& s : sl) all += s + " ";
-    check(sl.size() <= 2 && sl.count("SLICE 5"), "an order of slice 5 plays slice 5 alone: " + all);
+    check(sl.size() <= 2 && sl.count("SL 5  B05"), "an order of slice 5 plays slice 5 alone (and says its pad): " + all);
     fx->setParameter(fx, ordOn, 0.0f);         // Order Off: the loop again
     sl.clear();
     render(2.0, [&] { sl.insert(D(slice)); });
@@ -140,7 +153,7 @@ int main(int argc, char** argv)
     for (int c = 0; c < 64; ++c) w8[c] = fx->getParameter(fx, w1 + c);
     check(w8 != w32, "the wave shows the new cut (its slices' colours)");
     int top = 0;
-    for (auto& s : sl) if (s.size() > 6) top = std::max(top, std::atoi(s.c_str() + 6));
+    for (auto& s : sl) if (s.size() > 3) top = std::max(top, std::atoi(s.c_str() + 3));
     check(top == 8, "SLICES 8: slices up to " + std::to_string(top) + " (" + D(info) + ")");
     setChoice(mode, 1, 2);
     render(0.5, [] {});
@@ -181,9 +194,9 @@ int main(int argc, char** argv)
     check(D(edit) == "SLICE 6  PAD B06", "a touch on the wave's column 11 edits " + D(edit));
     check(D(sfx) == "OFF" && D(lvl).find("100") == 0, "the editor shows slice 6: " + D(sfx) + ", level " + D(lvl));
     render(0.1, [] {});
-    int w11 = (int)std::lround(fx->getParameter(fx, w1 + 11) * 59.0f), w30 = (int)std::lround(fx->getParameter(fx, w1 + 30) * 59.0f);
-    check(w11 >= 40 && w30 < 40, "the wave shows slice 6 in the editor's shade (" + std::to_string(w11) + ", " +
-                                     std::to_string(w30) + ")");
+    int w11 = (int)std::lround(fx->getParameter(fx, w1 + 11) * 111.0f) / 14, w30 = (int)std::lround(fx->getParameter(fx, w1 + 30) * 111.0f) / 14;
+    check(w11 == 7 && w30 != 7, "the wave shows slice 6 in the editor's colour (" + std::to_string(w11) + ", " +
+                                    std::to_string(w30) + ")");
     fx->setParameter(fx, lvl, 0.2f);
     check(D(padfx[5]) == "CUSTOM" && D(pre) == "CUSTOM", "a slice edited by hand: FX B06 " + D(padfx[5]) + ", preset " + D(pre));
     fx->setParameter(fx, next, 1.0f);
@@ -238,6 +251,41 @@ int main(int argc, char** argv)
         fx->setParameter(fx, hear, 1.0f);
         fx->processReplacing(fx, nullptr, o, B);
         check(fx->getParameter(fx, hear) < 0.5f, "HEAR goes back up after its press");
+    }
+
+    // 7. a slice's pad held: the editor on its slice (not heard again), HELD shown; its filter
+    {
+        int held = P("Held Slice"), sfilt = P("Slice Filter"), scut = P("Slice Cutoff"), sres = P("Slice Res");
+        fx->setParameter(fx, reset, 1.0f);
+        render(0.05, [] {});
+        fx->setParameter(fx, all2, 1.0f);       // (every slice as new)
+        std::set<std::string> hs;
+        render(1.0, [&] { hs.insert(D(held)); }, 53 + 9, 0.3);   // pad B10
+        check(D(edit) == "SLICE 10  PAD B10", "pad B10 pressed: the editor on " + D(edit));
+        check(hs.count("HELD  B10") == 1, "while it is held: HELD  B10 shown");
+        check(D(held) == "", "let go: nothing held (" + D(held) + ")");
+        check(D(sfilt) == "OFF" && D(scut) == "1.3 kHz", "a slice's filter: " + D(sfilt) + " " + D(scut) + " " + D(sres));
+        plain = render(3.0, [] {});
+        setChoice(sfilt, 2, 4);                  // HI-PASS
+        fx->setParameter(fx, scut, 0.9f);
+        fx->setParameter(fx, sres, 0.0f);
+        check(D(sfilt) == "HI-PASS" && D(scut).find("kHz") != std::string::npos, "the filter set: " + D(sfilt) + " " + D(scut));
+        check(D(padfx[9]) == "OFF", "a filter is not an effect: FX B10 still " + D(padfx[9]));
+        fx->setParameter(fx, all2, 1.0f);
+        render(0.05, [] {});
+        std::vector<float> thin = render(3.0, [] {});
+        std::printf("      loop RMS %.4f, every slice HI-PASS %.4f\n", rms(plain), rms(thin));
+        check(rms(thin) < rms(plain) * 0.5, "every slice's HI-PASS thins the loop");
+        void* ch2 = nullptr;
+        VstIntPtr n2 = fx->dispatcher(fx, effGetChunk, 0, 0, &ch2, 0.0f);
+        std::vector<uint8_t> sv((uint8_t*)ch2, (uint8_t*)ch2 + n2);
+        fx->setParameter(fx, reset, 1.0f);
+        render(0.05, [] {});
+        check(D(sfilt) == "OFF", "RESET: the filter off");
+        fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)sv.size(), sv.data(), 0.0f);
+        setChoice(touch, 19, 65);                // column 19: slice 10
+        check(D(sfilt) == "HI-PASS", "a project loaded: slice 10's filter as saved (" + D(sfilt) + ")");
+        check(fx->dispatcher(fx, effCanBeAutomated, sfilt, 0, nullptr, 0.0f) == 0, "the editor's own knobs never automated");
     }
 
     fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.0f);

@@ -32,6 +32,7 @@ AMBER = (255, 146, 58)
 AMBER_HI = (255, 196, 128)
 CYAN = (92, 222, 255)
 DIM = (40, 50, 64)
+VIOLET = (196, 128, 255)
 WAVE_A = (96, 200, 255)                 # the wave's slices, one after the other
 WAVE_B = (58, 132, 222)
 TEXT = "ffe8eef5"
@@ -58,29 +59,37 @@ BI |= {"Pad Pitch"}
 USER = {"User Break", "Snare Smp", "Hat Smp", "Clap Smp"}
 
 PAGES = []
+ER = [(0, 0), (288, 100), (393, 100), (498, 100)]   # (the slice editor's rows: top, height; SLOT_HE below)
 # the order's choices (the plugin's: "--" the loop's own slice, REST, a slice, a slice backwards)
 ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k for k in range(1, 33)]
 # what the plugin writes for CHOP's display, never a control
-DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step", "Slice Count"] + \
-          ["Wave %d" % c for c in range(1, 65)] + ["Spec %d" % b for b in range(1, 17)]
-WAVE_COLS, WAVE_LV, WAVE_SHADES, SPEC_LV = 64, 20, 3, 32
+DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step", "Slice Count", "Held Slice"] + \
+          ["Wave %d" % c for c in range(1, 65)]
+WAVE_COLS, WAVE_LV = 64, 14
+# the wave's colours (the plugin's): the loop's own six, by where a column's energy lies (lows red, mids green, highs
+# blue, as the FM-1's RGB strip), then the slice playing (white) and the slice edited (amber)
+HUES = [(255, 74, 64), (255, 196, 60), (84, 232, 118), (72, 222, 255), (92, 124, 255), (226, 96, 255)]
 # the slice editor's controls (a slice touched on the wave): its effect (amber), how its pad plays it (cyan)
-SLICE_FX_ROW = [("Slice FX", "menu"), ("FX Amount", "knob"), ("FX Tone", "knob"), ("Slice Level", "knob")]
-SLICE_PAD_ROW = [("Pad Length", "menu cy"), ("Pad Pitch", "bi cy"), ("Pad Mode", "menu cy"), ("Pad Decay", "knob cy")]
+SLICE_FX_ROW = [("Slice FX", "menu e"), ("FX Amount", "knob e"), ("FX Tone", "knob e"), ("Slice Level", "knob e")]
+SLICE_FLT_ROW = [("Slice Filter", "menu e vi"), ("Slice Cutoff", "knob e vi"), ("Slice Res", "knob e vi"),
+                 ("Slice Preset", "menu e")]
+SLICE_PAD_ROW = [("Pad Length", "menu e cy"), ("Pad Pitch", "bi e cy"), ("Pad Mode", "menu e cy"), ("Pad Decay", "knob e cy")]
 
 
-def page(fk, name, sub, cols, extra=None, qdir="Column", slots_when=None):
-    """slots_when: "closed" / "open", the page's slots shown only while the slice editor is closed / open"""
-    PAGES.append(dict(fk=fk, name=name, sub=sub, cols=cols, extra=extra or [], qdir=qdir, slots_when=slots_when))
+def page(fk, name, sub, cols, extra=None, qdir="Column", slots_when=None, rows=None):
+    """slots_when: "open", the page's slots shown only while the slice editor is open; rows: the slots' tops and height
+    by row (the slice editor's are lower and shorter)"""
+    PAGES.append(dict(fk=fk, name=name, sub=sub, cols=cols, extra=extra or [], qdir=qdir, slots_when=slots_when, rows=rows))
 
 
 # CHOP (F1): the loop as it plays; its order; the glitch lane's steps; each pad's effect; the pads' map
-page(0, "CHOP", "LOOP", [[None, None, "User Break", "Order On"], [None, None, "Slices", "Chop REC"],
-                         [None, None, "Chop Mode", "Ord Random"], [None, None, "Ord Undo", "Ord Clear"]],
-     extra=["loopview", "slicemodal"], slots_when="closed")
-# the slice editor as a page of its own: the same wave, the editor always there, the Q-Links on its eight settings
-page(0, "CHOP", "SLICE", [[None, None, SLICE_FX_ROW[c], SLICE_PAD_ROW[c]] for c in range(4)],
-     extra=["loopview", "slicesheet", "slicebar", "slicehint"], slots_when="open")
+# LOOP: the wave and, under it, the slice editor always there: a slice touched on the wave, or its pad held, is edited on
+# the Q-Links: its effect (Q9-12), its filter (Q5-8), how its pad plays it (Q1-4: repeat length, pitch, mode, decay)
+page(0, "CHOP", "LOOP", [[None, SLICE_FX_ROW[c], SLICE_FLT_ROW[c], SLICE_PAD_ROW[c]] for c in range(4)],
+     extra=["loopview", "editsheet", "editbar", "edithint"], slots_when="open", rows=ER)
+page(0, "CHOP", "SETUP", [["User Break", "Order On", "Break Lvl", None], ["Slices", "Ord Random", "Pitch", None],
+                          ["Chop Mode", "Ord Undo", "Key Snap", None], ["Chop REC", "Ord Clear", "Master", None]],
+     extra=["setuphelp"])
 page(0, "CHOP", "ORD 1-16", [[("Ord %d" % (r * 4 + c + 1), "menu") for r in range(4)] for c in range(4)], extra=["ordlamps:1"])
 page(0, "CHOP", "ORD 17-32", [[("Ord %d" % (r * 4 + c + 17), "menu") for r in range(4)] for c in range(4)],
      extra=["ordlamps:17"])
@@ -227,12 +236,16 @@ def overlay_menu():
 SLOT_W, SLOT_H = 278, 107
 GX = [23, 343, 663, 983]
 GY = [45, 196, 346, 497]
+SLOT_HE = ER[1][1]                       # the slice editor's slots: three rows under the wave
+ACCENTS = {"": AMBER, "cy": CYAN, "vi": VIOLET}
 
 
-def slot_component(kind, accent=""):
-    """the reusable slots: knob, bi, menu (film-strip knob + name + value), toggle, button, step; accent "cy": the
-    cyan ones (the slice editor's pad row)"""
-    slot_img = "kg_slot%s.png" % ("_cy" if accent else "")
+def slot_component(kind, accent="", h=SLOT_H):
+    """the reusable slots: knob, bi, menu (film-strip knob + name + value), toggle, button, step; accent "cy" / "vi":
+    the cyan / violet ones (the slice editor's pad and filter rows); h: the slice editor's shorter ones"""
+    SLOT_H = h
+    ky = (h - 84) // 2
+    slot_img = "kg_slot%s%s.png" % ("_e" if h != 107 else "", "_" + accent if accent else "")
     tap = [action("Mouse Down", "Q-Link", "Data")]
     ov = {"knob": "kg knob overlay", "bi": "kg knob overlay bi", "menu": "kg menu overlay"}.get(kind)
     if ov:
@@ -241,13 +254,13 @@ def slot_component(kind, accent=""):
     if kind in ("knob", "bi", "menu"):
         strip = {"knob": "kg_knob_amb.png", "bi": "kg_knob_bi.png", "menu": "kg_knob_menu.png"}[kind]
         if accent and kind != "bi":
-            strip = "kg_knob_cy.png"
+            strip = "kg_knob_%s.png" % accent
         ch.append(entry("panel", "Image", image(slot_img), "0 0 %d %d" % (SLOT_W, SLOT_H)))
         ch.append(entry("knob", "Knob", o(("version", 2), ("knobType", "FilmStrip"), ("filmStrip", strip), ("numFrames", 127),
-                                         ("invert", False), ("handleName", "Data")), "10 11 84 84"))
-        ch.append(entry("name", "Label", label("Name", style(18, MUTED)), "104 12 168 28"))
+                                         ("invert", False), ("handleName", "Data")), "10 %d 84 84" % ky))
+        ch.append(entry("name", "Label", label("Name", style(18, MUTED)), "104 %d 168 28" % (ky + 1)))
         ch.append(entry("value", "Label", label("Value", style(28 if kind != "menu" else 24, TEXT, weight="Bold",
-                                                               case="Original")), "104 42 170 54"))
+                                                               case="Original")), "104 %d 170 54" % (ky + 31)))
     elif kind in ("toggle", "button"):
         ch.append(entry("panel", "Image", image(slot_img), "0 0 %d %d" % (SLOT_W, SLOT_H)))
         if kind == "toggle":
@@ -359,11 +372,11 @@ def knob_strip(path, col, bipolar=False, frames=127, size=84):
     strip.save(path, optimize=True)
 
 
-def slot_png(path, accent):
-    im = card(SLOT_W, SLOT_H, 12, PANEL_TOP, PANEL, EDGE)
+def slot_png(path, accent, h=SLOT_H):
+    im = card(SLOT_W, h, 12, PANEL_TOP, PANEL, EDGE)
     d = ImageDraw.Draw(im)
     rr(d, [0, 16 * SS, 3 * SS, 38 * SS], int(1.5 * SS), fill=accent + (255,))
-    down(im, (SLOT_W, SLOT_H)).save(path, optimize=True)
+    down(im, (SLOT_W, h)).save(path, optimize=True)
 
 
 def pill(path, w, h, on):
@@ -460,9 +473,8 @@ def cell_png(path, w, h, col):
     down(im, (w, h)).save(path, optimize=True)
 
 
-LX0, LCY, LCH = 33, 84, 24              # the loop view: the slices' numbered cells (32 of 28 px), 896 px wide
-WY, WH = 114, 180                        # the wave: 64 columns of 14 px
-SX0, SY, SH = 989, 84, 192               # the spectrum: 16 bars of 15 px, every 17
+LX0, LCY, LCH, LCW = 64, 80, 24, 36     # the loop view: the slices' cells (32 of 36 px, their pads' names), 1152 px wide
+WY, WH, WCW = 108, 96, 18                # the wave: 64 columns of 18 px under them
 
 
 def font(px, bold=True):
@@ -475,85 +487,68 @@ def font(px, bold=True):
 
 
 def loop_pngs(out):
-    # the loop's panel: the slices' numbered cells, the wave's ground with its beats and bars
-    w, h = 938, 256
+    # the loop's panel: the slices' cells named as their pads, the wave's ground with its beats and bars, the colours' key
+    w, h = 1254, 192
     ox, oy = 13, 44                       # (the panel's place on the page)
     im = down(card(w, h, 14, (18, 24, 32), (12, 16, 22), EDGE, s=2), (w, h))
     d = ImageDraw.Draw(im)
-    f = font(11)
+    f = font(12)
     for k in range(32):
-        x = LX0 - ox + 28 * k
-        rr(d, [x + 1, LCY - oy, x + 26, LCY - oy + LCH - 1], 5, fill=(26, 33, 44, 255), outline=(40, 50, 64, 255))
-        d.text((x + 14, LCY - oy + LCH // 2), str(k + 1), font=f, fill=(150, 162, 178, 255), anchor="mm")
+        x = LX0 - ox + LCW * k
+        rr(d, [x + 1, LCY - oy, x + LCW - 2, LCY - oy + LCH - 1], 5, fill=(26, 33, 44, 255), outline=(40, 50, 64, 255))
+        d.text((x + LCW // 2, LCY - oy + LCH // 2), "%s%02d" % ("BC"[k // 16], k % 16 + 1), font=f,
+               fill=(150, 162, 178, 255), anchor="mm")
     x0, y0 = LX0 - ox, WY - oy
-    d.rectangle([x0, y0, x0 + 896, y0 + WH], fill=(8, 11, 16, 255))
+    d.rectangle([x0, y0, x0 + WCW * 64, y0 + WH], fill=(8, 11, 16, 255))
     for c in range(0, 65, 4):              # the beats; the bars brighter
-        x = x0 + 14 * c
+        x = x0 + WCW * c
         bar = c % 16 == 0
         d.line([x, y0, x, y0 + WH], fill=(46, 58, 74, 255) if bar else (22, 29, 39, 255), width=1)
-    d.line([x0, y0 + WH // 2, x0 + 896, y0 + WH // 2], fill=(28, 36, 48, 255))
+    d.line([x0, y0 + WH // 2, x0 + WCW * 64, y0 + WH // 2], fill=(28, 36, 48, 255))
+    fk = font(12)
+    x, y = x0, y0 + WH + 14               # the colours' key
+    for col, txt in ((HUES[0], "LOWS"), (HUES[2], "MIDS"), (HUES[4], "HIGHS"), ((255, 255, 255), "PLAYING"),
+                     (AMBER, "EDITED")):
+        rr(d, [x, y - 5, x + 18, y + 5], 3, fill=col + (255,))
+        d.text((x + 26, y), txt, font=fk, fill=(150, 162, 178, 255), anchor="lm")
+        x += 40 + int(d.textlength(txt, font=fk)) + 12
+    d.text((x0 + WCW * 64, y), "TOUCH THE WAVE OR HOLD A SLICE PAD: ITS SETTINGS BELOW", font=fk,
+           fill=(96, 108, 126, 255), anchor="rm")
     im.save(out / "kg_loop_panel.png", optimize=True)
-    # the wave's column: 20 heights in three shades (the slices one after the other; the slice being edited)
-    cw = 14
-    strip = Image.new("RGBA", (cw, WH * WAVE_SHADES * WAVE_LV), (0, 0, 0, 0))
-    for sh, colour in enumerate((WAVE_A, WAVE_B, AMBER)):
-        light = mix(colour, (255, 255, 255), 0.45)
+    # the wave's column: 14 heights in eight colours (the loop's six, the slice playing, the slice edited)
+    cw = WCW
+    cols = HUES + [(255, 255, 255), AMBER]
+    strip = Image.new("RGBA", (cw, WH * len(cols) * WAVE_LV), (0, 0, 0, 0))
+    for sh, colour in enumerate(cols):
+        light = mix(colour, (255, 255, 255), 0.5)
         for lv in range(WAVE_LV):
             fr = Image.new("RGBA", (cw * SS, WH * SS), (0, 0, 0, 0))
             fd = ImageDraw.Draw(fr)
-            if sh == 2:                   # the slice edited: its ground lit too
-                fd.rectangle([0, 0, cw * SS, WH * SS], fill=AMBER + (34,))
-            hh = max(2 * SS, int(round((lv + 1) / WAVE_LV * (WH - 10) / 2 * SS)))
+            if sh >= len(HUES):           # the slice playing / edited: its ground lit too
+                fd.rectangle([0, 0, cw * SS, WH * SS], fill=colour + (40 if sh == len(HUES) else 34,))
+            hh = max(2 * SS, int(round((lv + 1) / WAVE_LV * (WH - 8) / 2 * SS)))
             mid = WH * SS // 2
             rr(fd, [2 * SS, mid - hh, (cw - 2) * SS, mid + hh], 2 * SS, fill=colour + (235,))
             core = max(SS, int(hh * 0.45))
             rr(fd, [2 * SS, mid - core, (cw - 2) * SS, mid + core], 2 * SS, fill=light + (255,))
             strip.paste(down(fr, (cw, WH)), (0, (sh * WAVE_LV + lv) * WH))
     strip.save(out / "kg_wave.png", optimize=True)
-    # the playhead over a column; a touch on the wave (nothing drawn: the slice shows in its shade)
-    head = Image.new("RGBA", (cw, WH), (255, 255, 255, 46))
+    # the playhead over a column; a touch on the wave (nothing drawn: the slice shows in its colour)
+    head = Image.new("RGBA", (cw, WH), (255, 255, 255, 40))
     hd = ImageDraw.Draw(head)
-    hd.rectangle([6, 0, 7, WH - 1], fill=(255, 255, 255, 235))
-    hd.polygon([(1, 0), (12, 0), (7, 6), (6, 6)], fill=(255, 255, 255, 255))
+    hd.rectangle([cw // 2 - 1, 0, cw // 2, WH - 1], fill=(255, 255, 255, 235))
+    hd.polygon([(2, 0), (cw - 3, 0), (cw // 2, 7), (cw // 2 - 1, 7)], fill=(255, 255, 255, 255))
     head.save(out / "kg_head.png", optimize=True)
     Image.new("RGBA", (cw, WH), (0, 0, 0, 0)).save(out / "kg_none_col.png", optimize=True)
-    Image.new("RGBA", (28, LCH), (0, 0, 0, 0)).save(out / "kg_none_cell.png", optimize=True)
-    # the slices' cells: sounding (cyan), edited (amber ring), beyond the slices (dimmed)
-    for name, fill, edge in (("kg_lamp.png", CYAN + (170,), mix(CYAN, (255, 255, 255), 0.5) + (255,)),
+    Image.new("RGBA", (LCW, LCH), (0, 0, 0, 0)).save(out / "kg_none_cell.png", optimize=True)
+    # the slices' cells: sounding (white), its pad held (cyan), edited (amber ring), beyond the slices (dimmed)
+    for name, fill, edge in (("kg_lamp.png", (255, 255, 255, 120), (255, 255, 255, 255)),
+                             ("kg_cell_held.png", CYAN + (150,), mix(CYAN, (255, 255, 255), 0.5) + (255,)),
                              ("kg_cell_sel.png", AMBER + (95,), AMBER_HI + (255,))):
-        lamp = Image.new("RGBA", (28 * SS, LCH * SS), (0, 0, 0, 0))
-        rr(ImageDraw.Draw(lamp), [SS, 0, 27 * SS, LCH * SS - 1], 5 * SS, fill=fill, outline=edge, width=2 * SS)
-        down(lamp, (28, LCH)).save(out / name, optimize=True)
-    Image.new("RGBA", (28, LCH), (12, 16, 22, 215)).save(out / "kg_cell_off.png", optimize=True)
-    # the spectrum's panel and its bars (green, amber, red at the top), in segments
-    w, h = 294, 256
-    im = down(card(w, h, 14, (18, 24, 32), (12, 16, 22), EDGE, s=2), (w, h))
-    d = ImageDraw.Draw(im)
-    d.text((18, 22), "SPECTRUM", font=font(15), fill=(150, 162, 178, 255), anchor="lm")
-    d.text((w - 18, 22), "OUT", font=font(13, False), fill=(90, 102, 120, 255), anchor="rm")
-    bx0, by0 = SX0 - 973 - 5, SY - 44 - 4
-    d.rectangle([bx0, by0, bx0 + 17 * 16 + 8, by0 + SH + 8], fill=(8, 11, 16, 255))
-    for k in range(1, 4):
-        y = SY - 44 + SH * k // 4
-        d.line([bx0, y, bx0 + 17 * 16 + 8, y], fill=(22, 29, 39, 255))
-    fl = font(11, False)
-    for b, txt in ((0, "40"), (4, "160"), (8, "630"), (12, "2.5k"), (15, "16k")):
-        d.text((SX0 - 973 + 17 * b + 7, SY - 44 + SH + 20), txt, font=fl, fill=(110, 122, 140, 255), anchor="mm")
-    im.save(out / "kg_spec_panel.png", optimize=True)
-    strip = Image.new("RGBA", (15, SH * SPEC_LV), (0, 0, 0, 0))
-    d = ImageDraw.Draw(strip)
-    nseg = 32
-    seg = SH / nseg
-    for lv in range(SPEC_LV):
-        y0 = lv * SH
-        n = int(round(lv / (SPEC_LV - 1) * nseg))
-        for k in range(nseg):
-            t = k / (nseg - 1)
-            col = mix((70, 214, 170), (120, 230, 140), t / 0.6) if t < 0.6 else (255, 196, 90) if t < 0.85 else (255, 92, 72)
-            yb = y0 + SH - (k + 1) * seg
-            a = 255 if k < n else 22
-            d.rectangle([0, int(yb) + 1, 14, int(yb + seg) - 1], fill=col + (a,))
-    strip.save(out / "kg_spec.png", optimize=True)
+        lamp = Image.new("RGBA", (LCW * SS, LCH * SS), (0, 0, 0, 0))
+        rr(ImageDraw.Draw(lamp), [SS, 0, (LCW - 1) * SS, LCH * SS - 1], 5 * SS, fill=fill, outline=edge, width=2 * SS)
+        down(lamp, (LCW, LCH)).save(out / name, optimize=True)
+    Image.new("RGBA", (LCW, LCH), (12, 16, 22, 215)).save(out / "kg_cell_off.png", optimize=True)
     # the ring behind a slot while its step plays
     w, h = SLOT_W + 14, SLOT_H + 14
     im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
@@ -561,12 +556,13 @@ def loop_pngs(out):
     rr(d, [0, 0, w * SS - 1, h * SS - 1], 18 * SS, fill=CYAN + (70,))
     rr(d, [3 * SS, 3 * SS, w * SS - 3 * SS, h * SS - 3 * SS], 16 * SS, outline=CYAN + (255,), width=3 * SS)
     down(im, (w, h)).save(out / "kg_slot_lit.png", optimize=True)
-    # the slice editor: its sheet over the page's lower half, its title bar's buttons
-    ew, eh = 1254, 302
+    # the slice editor: its sheet under the wave, its title bar's buttons; the rows' names at their left edge
+    ew, eh = 1254, 364
     im = down(card(ew, eh, 16, (24, 31, 41), (14, 19, 26), mix(AMBER, EDGE, 0.35), edge_w=2, s=2), (ew, eh))
     d = ImageDraw.Draw(im)
-    d.line([16, 40, ew - 16, 40], fill=(36, 46, 60, 255))
+    d.line([16, 42, ew - 16, 42], fill=(36, 46, 60, 255))
     im.save(out / "kg_editor.png", optimize=True)
+    panel_png(out / "kg_panel_wide.png", 1238, 107)
     for nm, bw, icon in (("prev", 52, "prev"), ("next", 52, "next"), ("hear", 120, None), ("all", 158, None),
                          ("reset", 112, None), ("close", 52, "close")):
         button(out / ("kg_eb_%s_off.png" % nm), bw, 32, False, r=8, icon=icon)
@@ -594,8 +590,11 @@ def main():
     knob_strip(out / "kg_knob_bi.png", CYAN, bipolar=True)
     knob_strip(out / "kg_knob_menu.png", AMBER_HI)
     knob_strip(out / "kg_knob_cy.png", CYAN)
+    knob_strip(out / "kg_knob_vi.png", VIOLET)
     slot_png(out / "kg_slot.png", AMBER)
     slot_png(out / "kg_slot_cy.png", CYAN)
+    for acc, col in ACCENTS.items():
+        slot_png(out / ("kg_slot_e%s.png" % ("_" + acc if acc else "")), col, SLOT_HE)
     pill(out / "kg_toggle_on.png", 100, 44, True)
     pill(out / "kg_toggle_off.png", 100, 44, False)
     button(out / "kg_btn_on.png", 250, 58, True)
@@ -641,6 +640,8 @@ def main():
         defs.append(("kg " + k, slot_component(k)))
     for k in ("knob", "bi", "menu"):
         defs.append(("kg %s cy" % k, slot_component(k, "cy")))
+        for acc in ACCENTS:
+            defs.append(("kg %s e%s" % (k, " " + acc if acc else ""), slot_component(k, acc, SLOT_HE)))
     defs.append(("kg chip", chip_component()))
 
     tabs, qmap = [], []
@@ -676,8 +677,7 @@ def main():
         when_slots = None
         if pg["slots_when"]:
             e = pidx("Edit Slice")
-            when_slots = ["IndexedEnabling/0/33/Parameter %d" % e] if pg["slots_when"] == "closed" else \
-                ["RangedEnabling/1/32/33/Parameter %d" % e]
+            when_slots = ["RangedEnabling/1/32/33/Parameter %d" % e]
         for ex in pg["extra"]:
             if ex.split(":")[0] in BEHIND:
                 ch += extra_panel(ex, pidx)
@@ -689,8 +689,9 @@ def main():
                 name, widget = (ctl if isinstance(ctl, tuple) else (ctl, None))
                 i = pidx(name)
                 k = kind_of(name, widget)
+                y, hh = pg["rows"][r] if pg["rows"] else (GY[r], SLOT_H)
                 ch.append(entry(name, "kg " + k, o(("version", 1), ("handleName", "Data")),
-                                "%d %d %d %d" % (GX[c], GY[r], SLOT_W, SLOT_H), [("Data", "Parameter %d" % i)],
+                                "%d %d %d %d" % (GX[c], y, SLOT_W, hh), [("Data", "Parameter %d" % i)],
                                 focus="Yes", show="Hide", inval=when_slots))
                 q["Q-Link %d" % (13 + c - 4 * r)] = i
         for ex in pg["extra"]:
@@ -736,7 +737,7 @@ def main():
           (len(tabs), shown, len(missing), (": " + ", ".join(missing)) if missing else ""))
 
 
-BEHIND = ("ordlamps", "lanelamps", "padlamps", "slicesheet")   # (drawn under the page's slots)
+BEHIND = ("ordlamps", "lanelamps", "padlamps", "editsheet")   # (drawn under the page's slots)
 
 
 def chip_component():
@@ -808,68 +809,61 @@ def editor_bar(pidx, inval, y=308):
 def extra_panel(kind, pidx):
     ch = []
     if kind == "loopview":
-        # the loop: its info and what plays now, the slices (lit: the one sounding; ringed: the one edited; dimmed: beyond
-        # the loop's), the wave (its slices in two shades, the one edited in amber; lit: the playhead), the spectrum.
-        # A touch on a slice's cell or on the wave opens that slice in the editor.
-        ed, cnt = pidx("Edit Slice"), pidx("Slice Count")
-        ch.append(entry("loop", "Image", image("kg_loop_panel.png"), "13 44 938 256"))
-        ch.append(entry("info", "Label", label("Value", style(20, TEXT, weight="Bold", case="Original"), "Parameter %d" %
-                                               pidx("Loop Info")), "32 48 380 32"))
-        ch.append(text_entry("hint", "TOUCH THE WAVE: EDIT A SLICE", "420 48 300 32", 14, FAINT,
-                             "horizontallyCentred verticallyCentred", "Bold"))
-        ch.append(entry("step", "Label", label("Value", style(19, CYA_T, "right verticallyCentred", "Bold"),
-                                               "Parameter %d" % pidx("Play Step")), "724 48 100 32"))
-        ch.append(entry("slice", "Label", label("Value", style(19, AMB_T, "right verticallyCentred", "Bold"),
-                                                "Parameter %d" % pidx("Play Slice")), "826 48 110 32"))
+        # the loop: its info, what plays now and the pad held; the slices' cells named as their pads (white: sounding;
+        # cyan: its pad held; amber ring: edited; dimmed: beyond the loop's); the wave coloured by its bands (white: the
+        # slice playing; amber: the one edited); the playhead. A touch on a cell or on the wave edits that slice.
+        ed, cnt, hp = pidx("Edit Slice"), pidx("Slice Count"), pidx("Held Slice")
+        ch.append(entry("loop", "Image", image("kg_loop_panel.png"), "13 44 1254 192"))
+        ch.append(entry("info", "Label", label("Value", style(19, TEXT, weight="Bold", case="Original"), "Parameter %d" %
+                                               pidx("Loop Info")), "32 48 420 30"))
+        ch.append(entry("held", "Label", label("Value", style(19, CYA_T, "right verticallyCentred", "Bold", case="Original"),
+                                               "Parameter %d" % hp), "700 48 180 30"))
+        ch.append(entry("step", "Label", label("Value", style(19, MUTED, "right verticallyCentred", "Bold"),
+                                               "Parameter %d" % pidx("Play Step")), "890 48 120 30"))
+        ch.append(entry("slice", "Label", label("Value", style(21, TEXT, "right verticallyCentred", "Bold", case="Original"),
+                                                "Parameter %d" % pidx("Play Slice")), "1020 48 228 30"))
         ps = pidx("Play Slice")
         for k in range(32):
-            r = "%d %d 28 %d" % (LX0 + 28 * k, LCY, LCH)
+            r = "%d %d %d %d" % (LX0 + LCW * k, LCY, LCW, LCH)
             ch.append(entry("lamp", "Image", image("kg_lamp.png"), r, inval=when(k + 1, 33, ps)))
+            ch.append(entry("held", "Image", image("kg_cell_held.png"), r, inval=when(k + 1, 33, hp)))
             ch.append(entry("off", "Image", image("kg_cell_off.png"), r, inval=["RangedEnabling/0/%d/33/Parameter %d" %
                                                                                (k, cnt)]))
             ch.append(radio("cell", "kg_cell_sel.png", "kg_none_cell.png", k + 1, 33, ed, r))
         pp, wt = pidx("Play Pos"), pidx("Wave Touch")
         for c in range(WAVE_COLS):
-            x = LX0 + 14 * c
-            r = "%d %d 14 %d" % (x, WY, WH)
-            ch.append(strip_entry("wave", "kg_wave.png", WAVE_SHADES * WAVE_LV, "Parameter %d" % pidx("Wave %d" % (c + 1)), r))
+            r = "%d %d %d %d" % (LX0 + WCW * c, WY, WCW, WH)
+            ch.append(strip_entry("wave", "kg_wave.png", (len(HUES) + 2) * WAVE_LV, "Parameter %d" % pidx("Wave %d" % (c + 1)),
+                                  r))
             ch.append(entry("head", "Image", image("kg_head.png"), r, inval=when(c, WAVE_COLS + 1, pp)))
             ch.append(radio("touch", "kg_none_col.png", "kg_none_col.png", c + 1, WAVE_COLS + 1, wt, r))
-        ch.append(entry("spec", "Image", image("kg_spec_panel.png"), "973 44 294 256"))
-        for b in range(16):
-            ch.append(strip_entry("band", "kg_spec.png", SPEC_LV, "Parameter %d" % pidx("Spec %d" % (b + 1)),
-                                  "%d %d 15 %d" % (SX0 + 17 * b, SY, SH)))
         return ch
-    if kind == "slicemodal":
-        # the slice editor over the page's lower half while a slice is open (the page's own controls hidden under it)
-        ed = pidx("Edit Slice")
-        inval = ["RangedEnabling/1/32/33/Parameter %d" % ed]
-        ch.append(entry("sheet", "Image", image("kg_editor.png"), "13 302 1254 302", inval=inval))
-        ch += editor_bar(pidx, inval)
-        for c in range(4):
-            for r, row in ((2, SLICE_FX_ROW), (3, SLICE_PAD_ROW)):
-                name, kind_ = row[c]
-                ch.append(entry(name, "kg " + kind_, o(("version", 1), ("handleName", "Data")),
-                                "%d %d %d %d" % (GX[c], GY[r], SLOT_W, SLOT_H),
-                                [("Data", "Parameter %d" % pidx(name))], focus="Yes", show="Hide", inval=inval))
-        return ch
-    if kind == "slicesheet":
-        inval = ["RangedEnabling/1/32/33/Parameter %d" % pidx("Edit Slice")]
-        return [entry("bar", "Image", image("kg_editor.png"), "13 302 1254 302", inval=inval)]
-    if kind == "slicebar":
-        return editor_bar(pidx, ["RangedEnabling/1/32/33/Parameter %d" % pidx("Edit Slice")])
-    if kind == "slicehint":
+    if kind == "editsheet":                     # (under the slots)
+        return [entry("sheet", "Image", image("kg_editor.png"), "13 240 1254 364")]
+    if kind == "editbar":
+        return editor_bar(pidx, ["RangedEnabling/1/32/33/Parameter %d" % pidx("Edit Slice")], y=246)
+    if kind == "edithint":
         ed = pidx("Edit Slice")
         inval = ["IndexedEnabling/0/33/Parameter %d" % ed]
-        ch.append(entry("panel", "Image", image("kg_editor.png"), "13 302 1254 302", inval=inval))
-        ch.append(text_entry("t1", "TOUCH A SLICE ON THE WAVE (OR ITS NUMBER)", "40 380 1200 44", 30, TEXT,
+        ch.append(text_entry("t1", "HOLD A SLICE PAD (BANKS B AND C) OR TOUCH THE WAVE", "40 330 1200 44", 30, TEXT,
                              "horizontallyCentred verticallyCentred", "Bold", inval=inval))
-        ch.append(text_entry("t2", "ITS EFFECT EVERY TIME IT PLAYS, AND HOW ITS PAD PLAYS IT, ON THE Q-LINKS",
-                             "40 432 1200 32", 19, MUTED, "horizontallyCentred verticallyCentred", inval=inval))
+        ch.append(text_entry("t2", "THAT SLICE'S EFFECT, FILTER AND HOW ITS PAD REPEATS IT (LENGTH, PITCH, REVERSE, DECAY)",
+                             "40 382 1200 32", 19, MUTED, "horizontallyCentred verticallyCentred", inval=inval))
+        ch.append(text_entry("t3", "ON THE Q-LINKS WHILE YOU HOLD IT. LOOP SETTINGS: F1 AGAIN > SETUP",
+                             "40 414 1200 32", 19, MUTED, "horizontallyCentred verticallyCentred", inval=inval))
         ch.append(entry("next", "Button", o(("version", 2), ("onImage", "kg_eb_next_on.png"),
                                             ("offImage", "kg_eb_next_off.png"), ("buttonId", 1), ("numButtonsInGroup", 1),
                                             ("handleName", "Parameter %d" % pidx("Next Slice")),
-                                            ("gestureBehaviour", "Instant")), "614 490 52 32", inval=inval))
+                                            ("gestureBehaviour", "Instant")), "614 470 52 32", inval=inval))
+        return ch
+    if kind == "setuphelp":
+        ch.append(entry("panel", "Image", image("kg_panel_wide.png"), "23 497 1238 107"))
+        ch.append(text_entry("s1", "SLICES / CHOP MODE: HOW THE LOOP IS CUT (ON THE GRID, OR ON ITS HITS)", "44 506 1200 30",
+                             18, TEXT))
+        ch.append(text_entry("s2", "ORDER ON: THE SLICES IN YOUR ORDER (ORD 1-32). CHOP REC: THE PADS INTO THE ORDER",
+                             "44 536 1200 30", 18, TEXT))
+        ch.append(text_entry("s3", "KEY SNAP: WHEN A HELD SLICE PAD STARTS. EACH SLICE'S OWN SETTINGS: F1 > LOOP",
+                             "44 566 1200 30", 18, MUTED))
         return ch
     if kind.split(":")[0] in ("ordlamps", "lanelamps", "padlamps"):
         # behind each slot, a ring lit while its step plays (its pad's slice sounds)

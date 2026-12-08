@@ -19,31 +19,36 @@ LES PADS (n'importe quel canal MIDI de la piste)
 
 L'ÉCRAN
   Touches F1 à F8 : CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ.
-  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, SLICE, ORD 1-16, ORD 17-32, STEP FX,
+  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, SETUP, ORD 1-16, ORD 17-32, STEP FX,
   FX BANK B, FX BANK C, MAP). En bas de chaque page : la loop, le pas et la slice joués.
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
 
 CHOPPER UNE LOOP (F1 CHOP)
-  LOOP : en haut, le tempo, les mesures et le nombre de slices de la loop ; le pas joué (STEP, en cyan) et la
-    slice jouée (SLICE, en orange). Dessous, la forme d'onde découpée (une couleur par slice, la tête de
-    lecture en blanc, la case de la slice allumée) et, à droite, le SPECTRUM (les fréquences, 40 Hz à 16 kHz).
-    USER BREAK : votre loop. SLICES : en combien de morceaux la couper (AUTO = 16 par mesure, ou 4 à 32).
-    CHOP MODE : GRID (coupes régulières) ou HITS (chaque coupe recalée sur le coup le plus proche).
+  LOOP : en haut, le tempo, les mesures et le nombre de slices de la loop ; le pad tenu (HELD B10, en cyan),
+    le pas joué (STEP) et la slice jouée avec son pad (SL 9  B09). Dessous, une case par slice, nommée comme
+    son pad (B01 à C16) : blanche quand elle joue, cyan quand son pad est tenu, cerclée d'orange quand on
+    l'édite. Puis la forme d'onde, colorée comme la bande RVB de la FM-1 (rouge les basses, vert les médiums,
+    bleu les aigus) : la slice qui joue en blanc, celle qu'on édite en orange, la tête de lecture.
+  SETUP : USER BREAK : votre loop. SLICES : en combien de morceaux la couper (AUTO = 16 par mesure, ou 4 à 32).
+    CHOP MODE : GRID (coupes régulières) ou HITS (chaque coupe recalée sur le coup le plus proche). ORDER ON,
+    CHOP REC, ORD RANDOM / UNDO / CLEAR, BREAK LVL, PITCH, KEY SNAP, MASTER.
   L'ORDRE (ORD 1-16, ORD 17-32) : les 32 pas de la boucle, chacun dit quelle slice jouer :
     --  la slice d'origine de ce pas,   REST  un silence,   1 à 32  cette slice,   1 REV à 32 REV  à l'envers.
     ORDER ON : l'ordre joue (OFF : la loop telle quelle, l'ordre gardé). La case du pas joué s'allume.
     ORD RANDOM : un ordre au hasard. ORD UNDO : revenir en arrière. ORD CLEAR : tout à "--".
-  ÉDITER UNE SLICE : touchez-la sur la forme d'onde (ou touchez son numéro). Elle passe en orange et, MPC à
-    l'arrêt, vous l'entendez. Un panneau s'ouvre en bas avec ses réglages à elle :
-      SLICE FX, FX AMOUNT, FX TONE, SLICE LEVEL : son effet, joué chaque fois qu'elle sonne (filtre passe-bas ou
-        passe-haut et sa résonance, CRUNCH, DRIVE, RING MOD et son mélange, envoi ECHO ou VERB ; son niveau) ;
-      PAD LENGTH, PAD PITCH, PAD MODE, PAD DECAY : comment son pad la joue (longueur bouclée, hauteur en
-        demi-tons, LOOP / PING-PONG / REVERSE / ONE SHOT, chaque répétition qui s'éteint) ;
-      PRESET : un des effets tout faits (CUSTOM : vos réglages) ;
+  ÉDITER UNE SLICE (comme les touches blanches de la FM-1) : TENEZ SON PAD (banques B et C), ou touchez-la
+    sur la forme d'onde ou sa case. L'éditeur, sous la forme d'onde, passe sur cette slice et ses réglages sont
+    sur les Q-Links pendant que vous tenez le pad (MPC à l'arrêt, une slice touchée à l'écran s'entend) :
+      Q9-12  SLICE FX, FX AMOUNT, FX TONE, SLICE LEVEL : son effet, joué chaque fois qu'elle sonne (filtre
+        passe-bas ou passe-haut et sa résonance, CRUNCH, DRIVE, RING MOD et son mélange, envoi ECHO ou VERB) ;
+      Q5-8   SLICE FILTER (OFF, LO-PASS, HI-PASS, BAND), SLICE CUTOFF (30 Hz à 16 kHz), SLICE RES : un filtre
+        à elle, après son effet ; SLICE PRESET : un des effets tout faits (CUSTOM : vos réglages) ;
+      Q1-4   PAD LENGTH (le taux de répétition : la longueur bouclée, 1/8 de slice à 16 slices),
+        PAD PITCH (en demi-tons), PAD MODE (LOOP, PING-PONG, REVERSE = jouée à l'envers, ONE SHOT),
+        PAD DECAY (chaque répétition qui s'éteint) ;
       < > : la slice d'avant, d'après ; HEAR : l'écouter ; COPY TO ALL : ses réglages sur toutes les slices ;
       RESET : la remettre à zéro ; X : fermer.
-    F1 > SLICE : le même éditeur, ses 8 réglages sur les Q-Links.
     BREAK > GEN, KEY LENGTH / PITCH / MODE / DECAY : règlent le pad de toutes les slices d'un coup.
     Les réglages de chaque slice sont sauvés avec le projet.
   JOUER EN DIRECT : les pads des banques B et C jouent les slices 1-16 et 17-32 par-dessus la boucle.
@@ -95,12 +100,15 @@ INSTALL
 PADS: bank A 1-11 performance pads, 12-15 kick snare hat clap, 16 KILL; B slices 1-16; C slices 17-32;
 E the 16 GLITCH effects (held). Screen: F1-F8 CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ; the same F key again the
 next sub-page; the Q-Links follow the page shown.
-F1 CHOP: LOOP shows tempo, bars, slices, the step and slice playing, the sliced wave with its playhead and the
-spectrum; SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut the loop. ORD 1-32: the slice each step plays
+F1 CHOP: LOOP shows tempo, bars, slices, the pad held, the step and the slice playing with its pad, a cell per slice
+named as its pad (B01-C16), the wave coloured as the FM-1's RGB strip (lows red, mids green, highs blue; the slice
+playing white, the one edited amber) with its playhead; SETUP: SLICES (AUTO, 4-32) and CHOP MODE (GRID / HITS) cut
+the loop. ORD 1-32: the slice each step plays
 (-- its own, REST, 1-32, 1-32 REV), ORDER ON, ORD RANDOM / UNDO / CLEAR. CHOP REC (MPC REC: while the MPC records;
 ALWAYS: while it plays) writes the pads of banks B and C you hit into the order. FX BANK B / C: an effect for each
-pad's slice. Touch a slice on the wave: its editor (its effect, amount, tone, level; its pad's length, pitch, mode,
-decay; a preset, hear, copy to all, reset); F1 > SLICE the same on the Q-Links. STEP FX: the glitch on each of 16 steps. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at
+pad's slice. Hold a slice's pad (or touch it on the wave): the editor under the wave on that slice, on the Q-Links
+while held: Q9-12 its effect, amount, tone, level; Q5-8 its own filter (LO-PASS, HI-PASS, BAND; cutoff, resonance)
+and preset; Q1-4 its pad's repeat length, pitch, mode (REVERSE: played backwards), decay; hear, copy to all, reset. STEP FX: the glitch on each of 16 steps. Your own .wav files: K-GLITCH/Breaks and K-GLITCH/Samples at
 the drive's root (16 each, read when the plugin loads; the loop's tempo in its name, "AMEN 172.wav", sets its exact
 length). One K-GLITCH at a time.
 
