@@ -908,6 +908,7 @@ bool buildUserSample(const std::string& f, UserSample& s)
 // The engine's globals belong to one instance at a time.
 std::atomic<void*> g_owner{nullptr};
 thread_local bool t_audio = false;       // (true on the thread that runs process())
+thread_local bool t_self = false;        // (true while the plugin sets its own buttons back up)
 
 } // namespace
 
@@ -1285,8 +1286,9 @@ public:
     {
         if (index >= pDispFirst && index <= pDispLast && pDispFirst > 0) return;   // (the display: the plugin's own writes)
         dirty_.store(true, std::memory_order_release);
-        if ((index == pOrdRnd || index == pOrdUndo || index == pOrdClear) && plain >= 0.5f)
-            ordCmd_.store(index == pOrdClear ? 1 : index == pOrdUndo ? 2 : 3, std::memory_order_release);
+        if ((index == pOrdRnd || index == pOrdUndo || index == pOrdClear) && pressed(index, plain >= 0.5f))
+            ordCmd_.store((index == pOrdClear ? 1 : index == pOrdUndo ? 2 : 3) | (plain >= 0.5f ? 0 : 0x100),
+                          std::memory_order_release);
         int v = (int)std::lround(plain);
         if (uiParam(index)) {                     // the pages' own logic: on the audio thread (queued from the others)
             if (t_audio) uiChanged(index, v);
@@ -1330,11 +1332,30 @@ public:
                 set(pFxMix[k], (float)pct(s.mix));
                 if (v != FXT_EMPTY) set(pFxOn[k], 1.0f);
             }
-        if ((index == pLaneClear || index == pLaneUndo || index == pLaneRnd) && plain >= 0.5f)
-            laneCmd_.store(index == pLaneClear ? 1 : index == pLaneUndo ? 2 : 3, std::memory_order_release);
+        if ((index == pLaneClear || index == pLaneUndo || index == pLaneRnd) && pressed(index, plain >= 0.5f))
+            laneCmd_.store((index == pLaneClear ? 1 : index == pLaneUndo ? 2 : 3) | (plain >= 0.5f ? 0 : 0x100),
+                           std::memory_order_release);
     }
     static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+    // A button pressed (the skin's one-button toggles, bound to a parameter the plugin sets back to 0): the MPC flips the
+    // value it holds at each press (1, 0, 1 ...) whatever the plugin set, other hosts send 1 each time; so a press is a
+    // 1, or any value from the host other than its last one. The plugin's own writes are not presses, nor a project's
+    // values (a 0 while a project is taken in).
+    bool pressed(int index, int v)
+    {
+        if (t_self || index < 0 || index >= kHostV) return false;
+        int was = hostV_[index].exchange(v ? 1 : 0);
+        if (v >= 1) return true;
+        return was != 0 && !staged_.ready.load() && !justLoaded_.load();
+    }
+    void selfReset(int i)                    // (audio thread) a button back up, the MPC told
+    {
+        t_self = true;
+        set(i, 0.0f);
+        t_self = false;
+        notify(i);
+    }
     // Parameter changes come from any thread (the MPC's screen, a project loading); the slice editor's, the SAMPLE page's
     // and the chop's own logic keeps state the audio thread reads as it plays, so it runs on the audio thread only: a
     // change from another thread is queued (a bounded queue, never a lock) and replayed at the start of the next block.
@@ -1414,6 +1435,7 @@ public:
     // next free place of the 32: User Break follows it) or a drum's one-shot. The files are read, cut and saved by a
     // thread of the plugin's (never the audio thread); the audio thread only reads what it is told is ready.
     enum { BR_OPEN = 1, BR_UP, BR_HEAR, BR_EXPMIDI, BR_EXPSL };
+    static constexpr const char* kBackRow = ".. BACK";   // (a folder's first row: its path empty)
     struct Entry
     {
         std::string name, path;
@@ -1437,8 +1459,9 @@ public:
             if (press) {
                 int at = brSel_.load() / kRows * kRows + v - 1;
                 if (at < n) {
-                    if (at == brSel_.load()) cmd = BR_OPEN;   // (a touch on the row selected: open it)
-                    else set(pBrSel, (float)at);
+                    bool dir = at < kBrMax && brKind_[at].load() == 1u;
+                    if (at != brSel_.load()) set(pBrSel, (float)at);
+                    if (dir || at == brSel_.load()) cmd = BR_OPEN;   // (a folder, BACK: at once; a file: touched again)
                 }
                 momentary_ |= 1u << 0;
             }
@@ -1450,14 +1473,14 @@ public:
                                            {pBrPgDn, -2, 7}};
         for (auto& b : B)
             if (index == b.p) {
-                if (!press) return true;
+                if (!pressed(index, v)) return true;
                 momentary_ |= 1u << b.bit;
                 if (b.cmd > 0) brCmd_.store(b.cmd);
                 else set(pBrSel, (float)clampi(brSel_.load() + (b.cmd == -1 ? -kRows : kRows), 0, std::max(0, n - 1)));
                 return true;
             }
         if (index == pResample) {                 // RESAMPLE: a press starts the take, a press again ends it
-            if (press) {
+            if (pressed(index, v)) {
                 momentary_ |= 1u << 15;
                 int st = recState_.load();
                 if (st == 0) {
@@ -1478,10 +1501,7 @@ public:
         const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn, pCutTouch, pCutSplit,
                          pCutMerge, pCutHit, pCutAuto, pWaveTouch, pCutUndo, pResample};
         for (int b = 0; b < 16; ++b)
-            if (m >> b & 1u) {
-                set(P[b], 0.0f);
-                notify(P[b]);
-            }
+            if (m >> b & 1u) selfReset(P[b]);
         if (notifySel_) {
             notifySel_ = false;
             notify(pBrSel);
@@ -1541,7 +1561,7 @@ public:
                 std::lock_guard<std::mutex> g(mx_);
                 out = at < (int)ents_.size() ? ents_[(size_t)at].name : std::string();
                 if (out.size() > 29) out = out.substr(0, 27) + "..";   // (31 characters at most)
-                if (at < (int)ents_.size() && ents_[(size_t)at].dir) out += " /";
+                if (at < (int)ents_.size() && ents_[(size_t)at].dir && !ents_[(size_t)at].path.empty()) out += " /";
                 return true;
             }
         return false;
@@ -1602,6 +1622,10 @@ public:
                 for (char& c : y) c = (char)std::tolower((unsigned char)c);
                 return x < y;
             });
+        }
+        if (!dir.empty()) {                    // the first row of every folder: back to the one above (as UP)
+            v.insert(v.begin(), Entry{kBackRow, std::string(), true});
+            if (v.size() > (size_t)kBrMax) v.resize((size_t)kBrMax);
         }
         int sel = 0;
         for (size_t i = 0; i < v.size(); ++i)
@@ -1940,7 +1964,7 @@ public:
     void work()
     {
         listDir(std::string());
-        message("TOUCH TWICE: OPEN / LOAD");
+        message("FOLDER: TOUCH  FILE: TWICE");
         int seen = -1, seenGen = -1;
         while (!quit_.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1963,10 +1987,10 @@ public:
                 if (!fillSlot(false, j.first, j.second, 0)) message("MISSING: " + shortName(j.second));
             int c = brCmd_.exchange(0);
             Entry e;
-            if (c == BR_OPEN && selected(e)) {
+            if (c == BR_OPEN && selected(e) && !(e.dir && e.path.empty())) {
                 if (e.dir) listDir(e.path);
                 else loadFile(e.path);
-            } else if (c == BR_UP) {
+            } else if (c == BR_UP || (c == BR_OPEN && selected(e) && e.dir && e.path.empty())) {
                 std::string cwd;
                 {
                     std::lock_guard<std::mutex> g(mx_);
@@ -2090,7 +2114,7 @@ public:
                    index == pSlCut || index == pSlRes;
         bool btn = index == pSlHear || index == pSlPrev || index == pSlNext || index == pSlAll || index == pSlReset;
         if (btn) {
-            if (v >= 1)
+            if (pressed(index, v))
                 slCmd_.store(index == pSlHear ? 1 : index == pSlPrev ? 2 : index == pSlNext ? 3 : index == pSlAll ? 4 : 5,
                              std::memory_order_release);
             return true;
@@ -2316,7 +2340,7 @@ public:
                                            {pCutUndo, 5, 14}};
         for (auto& b : B)
             if (index == b.p) {
-                if (!press) return true;
+                if (!pressed(index, v)) return true;
                 momentary_ |= 1u << b.bit;
                 cutCommand(b.cmd);
                 return true;
@@ -3466,9 +3490,13 @@ public:
         float* outR = ctx.numOutputs > 1 ? ctx.outputs[1] : ctx.outputs[0];
         int n = ctx.numFrames;
         t_audio = true;                        // (this thread's: the pages' logic runs here)
+        justLoaded_.store(false);
         if (owner_ && engineReady_ && !breaks_.empty()) {
             pqDrain();                         // the changes from the MPC's screen, in their order
-            if (staged_.ready.exchange(false, std::memory_order_acq_rel)) applyStaged();
+            if (staged_.ready.exchange(false, std::memory_order_acq_rel)) {
+                applyStaged();
+                justLoaded_.store(true);       // (a project's 0 on a button is no press)
+            }
         }
         if (!owner_ || !engineReady_ || breaks_.empty()) {
             std::fill(outL, outL + n, 0.0f);
@@ -3476,28 +3504,21 @@ public:
             return;
         }
         int lc = laneCmd_.exchange(0, std::memory_order_acq_rel);
+        if (lc && (lc & 0x100) && justLoaded_.load()) lc = 0;   // (a project's 0: no press)
         if (lc) {
-            laneCommand(lc);
-            set(pLaneClear, 0.0f);
-            set(pLaneUndo, 0.0f);
-            set(pLaneRnd, 0.0f);
+            laneCommand(lc & 0xFF);
+            for (int i : {pLaneClear, pLaneUndo, pLaneRnd}) selfReset(i);
         }
         int oc = ordCmd_.exchange(0, std::memory_order_acq_rel);
+        if (oc && (oc & 0x100) && justLoaded_.load()) oc = 0;
         if (oc) {
-            orderCommand(oc);
-            set(pOrdRnd, 0.0f);
-            set(pOrdUndo, 0.0f);
-            set(pOrdClear, 0.0f);
+            orderCommand(oc & 0xFF);
+            for (int i : {pOrdRnd, pOrdUndo, pOrdClear}) selfReset(i);
         }
         int sc = slCmd_.exchange(0, std::memory_order_acq_rel);
         if (sc) {
             sliceCommand(sc);
-            set(pSlHear, 0.0f);
-            set(pSlPrev, 0.0f);
-            set(pSlNext, 0.0f);
-            set(pSlAll, 0.0f);
-            set(pSlReset, 0.0f);
-            for (int i : {pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset}) notify(i);
+            for (int i : {pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset}) selfReset(i);
         }
         int sa = selAsk_.exchange(0);          // a folder opened: the browse knob on its first row
         if (sa > 0) {
@@ -3843,6 +3864,9 @@ private:
     double pvPos_ = 0.0;
     bool pvOn_ = false;
     uint32_t momentary_ = 0u;
+    static constexpr int kHostV = 1024;
+    std::atomic<int8_t> hostV_[kHostV] = {};     // each button's last value from the host (pressed())
+    std::atomic<bool> justLoaded_{false};
     // RESAMPLE: the audio thread writes the output into a ring, the worker empties it into a .wav every 10 ms
     static constexpr uint32_t kRecRing = 1u << 18;    // frames (5.9 s at 44.1 kHz)
     std::vector<float> recRing_;

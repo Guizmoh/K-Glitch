@@ -129,9 +129,9 @@ ENREGISTRER LE CHOP DANS LE SÉQUENCEUR DE LA MPC (F1 CHOP > SETUP, LOOP PLAY)
 
 VOS PROPRES SONS (fichiers .wav)
   F1 CHOP > SAMPLE : un navigateur dans le plugin. En haut, les supports (K-GLITCH, le support du plugin, chaque
-    carte SD, clé USB et le disque interne de la MPC). Touchez une ligne : elle est choisie (AUTO HEAR : vous
-    l'entendez) ; touchez-la encore, ou OPEN / LOAD : le dossier s'ouvre, ou le .wav est chargé. UP : le dossier
-    du dessus. < > : la page d'avant, d'après. HEAR : écouter le fichier. Le potard BROWSE (Q-Link) fait défiler.
+    carte SD, clé USB et le disque interne de la MPC). Un dossier s'ouvre d'une touche. Un .wav : une touche le
+    choisit (AUTO HEAR : vous l'entendez), une deuxième touche (ou OPEN / LOAD) le charge. Pour revenir en
+    arrière : la première ligne de chaque dossier, ".. BACK", ou le bouton < BACK. < > : la page d'avant, d'après. HEAR : écouter le fichier. Le potard BROWSE (Q-Link) fait défiler.
     LOAD TO : BREAK (votre loop, elle joue aussitôt, USER BREAK passe dessus, et elle est découpée toute seule
     sur ses coups : TRANSIENT, AUTO ; le message dit combien de slices ; à retoucher dans F1 > EDIT), ou SNARE,
     HAT, CLAP (le son de cette drum). Rien à recharger : le fichier est lu pendant que la MPC joue.
@@ -182,9 +182,10 @@ the view follows). A touch on the zoom moves the nearest marker there. < > HEAR,
 move, split, merge, snap or auto chop taken back, 32 steps; a run of moves of one marker is one step). Q1 CHOP MODE, Q2
 SLICES, Q3 CHOP SENS (how many hits TRANSIENT keeps), Q4 ZERO SNAP (cuts on zero crossings: no clicks). A cut moved
 makes the chop MANUAL, saved with the project for each loop.
-SAMPLE: a file browser (the drives, their folders and .wav files): touch a row, touch it again (or OPEN / LOAD) to
-open a folder or load the file, as the BREAK (played at once, and cut on its hits: TRANSIENT, AUTO; fine-tune it
-in F1 > EDIT) or the SNARE, HAT or CLAP one-shot; HEAR, AUTO HEAR, UP,
+SAMPLE: a file browser (the drives, their folders and .wav files): a folder opens at a touch; a .wav is selected at
+a touch and loaded at a second one (or OPEN / LOAD); back: each folder's first row ".. BACK", or < BACK. A file loads
+as the BREAK (played at once, and cut on its hits: TRANSIENT, AUTO; fine-tune it
+in F1 > EDIT) or the SNARE, HAT or CLAP one-shot; HEAR, AUTO HEAR,
 pages, the BROWSE knob. 32 places for loops and 32 for one-shots; a project keeps their files' paths and loads them
 again. K-GLITCH/Breaks and K-GLITCH/Samples at the drive's root also fill them when the plugin loads ("AMEN 172.wav":
 the tempo in the name sets the loop's exact length).

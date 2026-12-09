@@ -263,7 +263,7 @@ SLOT_HE = ER[1][1]                       # the slice editor's slots: three rows 
 ACCENTS = {"": AMBER, "cy": CYAN, "vi": VIOLET}
 
 
-def slot_component(kind, accent="", h=SLOT_H):
+def slot_component(kind, accent="", h=SLOT_H, text=None):
     """the reusable slots: knob, bi, menu (film-strip knob + name + value), toggle, button, step; accent "cy" / "vi":
     the cyan / violet ones (the slice editor's pad and filter rows); h: the slice editor's shorter ones"""
     SLOT_H = h
@@ -292,12 +292,11 @@ def slot_component(kind, accent="", h=SLOT_H):
                                               ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
                                               ("gestureBehaviour", "Instant")), "10 %d 84 84" % ky, focus="No"))
         ch += [name, value]
-    elif kind == "button":
-        ch.append(entry("button", "Button", o(("version", 2), ("onImage", "kg_btn_on.png"), ("offImage", "kg_btn_off.png"),
+    elif kind == "button":                  # (its words in its picture: one definition a button)
+        img = stamp("kg_btn_off.png", text or "", 18, LIGHT)
+        ch.append(entry("button", "Button", o(("version", 2), ("onImage", img), ("offImage", img),
                                               ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
                                               ("gestureBehaviour", "Instant")), "14 %d 250 58" % ((h - 58) // 2), focus="No"))
-        ch.append(entry("name", "Label", label("Name", style(20, TEXT, "horizontallyCentred verticallyCentred", "Bold")),
-                        "14 %d 250 58" % ((h - 58) // 2)))
     elif kind == "step":
         ch.append(entry("pad", "Button", o(("version", 2), ("onImage", "kg_step_on.png"), ("offImage", "kg_step_off.png"),
                                            ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
@@ -549,6 +548,44 @@ def button(path, w, h, on, col=AMBER, r=10, icon=None):
     down(im, (w, h)).save(path, optimize=True)
 
 
+# The MPC draws a button over any text laid on it: a button's words are in its picture. And its one-button toggles flip
+# their value at each press (the plugin's buttons are pressed by any change): a press button shows the same picture lit
+# or not, so it never stays lit.
+OUT = None
+_TB = {}
+
+
+def stamp(src, text, size, colour):
+    """a copy of a button's picture with its words in it (kg_tb_*.png)"""
+    key = (src, text, size, colour)
+    if key not in _TB:
+        im = Image.open(OUT / src).convert("RGBA")
+        w, h = im.size
+        big = im.resize((w * SS, h * SS), Image.LANCZOS)
+        d = ImageDraw.Draw(big)
+        f = font(int(size * SS))
+        d.text((w * SS / 2, h * SS / 2 + SS), text, font=f, fill=(0, 0, 0, 150), anchor="mm")
+        d.text((w * SS / 2, h * SS / 2), text, font=f, fill=colour + (255,), anchor="mm")
+        slug = "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_") or "x"
+        nm = "kg_tb_%s_%dx%d_%d.png" % (slug, w, h, len(_TB))
+        down(big, (w, h)).save(OUT / nm, optimize=True)
+        _TB[key] = nm
+    return _TB[key]
+
+
+LIGHT, INK = (232, 238, 245), (21, 16, 11)
+
+
+def push(name, param, rect, img, text=None, size=None, colour=LIGHT, inval=None):
+    """a press button (momentary): img (an off picture already made), its words stamped in, the same lit or not"""
+    if text:
+        h = int(rect.split()[3])
+        img = stamp(img, text, size or max(11, int(h * 0.36)), colour)
+    return entry(name, "Button", o(("version", 2), ("onImage", img), ("offImage", img), ("buttonId", 1),
+                                   ("numButtonsInGroup", 1), ("handleName", "Parameter %d" % param),
+                                   ("gestureBehaviour", "Instant")), rect, inval=inval)
+
+
 def step_png(path, on):
     w, h = 270, 99
     im = rubber(w, h, on, AMBER, r=14, inset=4)
@@ -696,7 +733,6 @@ def edit_pngs(out):
                    ("undo", 112)):
         icon = nm if nm in ("prev", "next") else None
         button(out / ("kg_cb_%s_off.png" % nm), bw, 44, False, r=9, icon=icon)
-        button(out / ("kg_cb_%s_on.png" % nm), bw, 44, True, col=AMBER, r=9, icon=icon)
 
 
 def loop_pngs(out):
@@ -779,11 +815,11 @@ def loop_pngs(out):
     for nm, bw, icon in (("up", 120, None), ("pgup", 64, "prev"), ("pgdn", 64, "next"), ("hear", 130, None),
                          ("load", 220, None)):
         button(out / ("kg_bb_%s_off.png" % nm), bw, 48, nm == "load", r=10, icon=icon)
-        button(out / ("kg_bb_%s_on.png" % nm), bw, 48, True, col=AMBER_HI if nm == "load" else AMBER, r=10, icon=icon)
     for nm, bw, icon in (("prev", 52, "prev"), ("next", 52, "next"), ("hear", 120, None), ("all", 158, None),
                          ("reset", 112, None), ("close", 52, "close")):
         button(out / ("kg_eb_%s_off.png" % nm), bw, 32, False, r=8, icon=icon)
-        button(out / ("kg_eb_%s_on.png" % nm), bw, 32, True, r=8, icon=icon)
+        if nm == "close":                   # (a radio: lit when the editor is closed, never seen)
+            button(out / ("kg_eb_%s_on.png" % nm), bw, 32, True, r=8, icon=icon)
     chip = glass(300, 32, 8).resize((300 * SS, 32 * SS), Image.LANCZOS)
     d = ImageDraw.Draw(chip)
     k = 5 * SS                            # (a menu's arrow at its right)
@@ -808,6 +844,10 @@ def main():
     P = {p["name"]: p for p in info["params"]}
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
+    global OUT
+    OUT = out
+    for old in out.glob("kg_tb_*.png"):
+        old.unlink()
 
     knob_strip(out / "kg_knob_amb.png", AMBER)
     knob_strip(out / "kg_knob_bi.png", CYAN, bipolar=True)
@@ -821,7 +861,6 @@ def main():
     face_png(out / "kg_face.png")
     pill(out / "kg_toggle_on.png", 84, 84, True)
     pill(out / "kg_toggle_off.png", 84, 84, False)
-    button(out / "kg_btn_on.png", 250, 58, True)
     button(out / "kg_btn_off.png", 250, 58, False)
     step_png(out / "kg_step_on.png", True)
     step_png(out / "kg_step_off.png", False)
@@ -832,7 +871,10 @@ def main():
     panel_png(out / "kg_panel_slot.png", 278, 107)
     panel_png(out / "kg_panel_rec.png", 278, 257)
     button(out / "kg_rec_off.png", 242, 72, False, r=12)
-    button(out / "kg_rec_on.png", 242, 72, True, col=(255, 70, 60), r=12)
+    led = Image.new("RGBA", (18 * SS, 18 * SS), (0, 0, 0, 0))
+    ImageDraw.Draw(led).ellipse([0, 0, 18 * SS - 1, 18 * SS - 1], fill=(255, 60, 50, 90))
+    ImageDraw.Draw(led).ellipse([4 * SS, 4 * SS, 14 * SS, 14 * SS], fill=(255, 70, 60, 255))
+    down(led, (18, 18)).save(out / "kg_rec_led.png", optimize=True)
     loop_pngs(out)
     cell_png(out / "kg_cell_a.png", 136, 108, AMBER)
 
@@ -862,8 +904,12 @@ def main():
 
     defs = [("kg knob overlay", overlay_knob("Unipolar")), ("kg knob overlay bi", overlay_knob("Bipolar")),
             ("kg menu overlay", overlay_menu())]
-    for k in ("knob", "bi", "menu", "toggle", "button", "step"):
+    for k in ("knob", "bi", "menu", "toggle", "step"):
         defs.append(("kg " + k, slot_component(k)))
+    slot_buttons = sorted({(c if isinstance(c, str) else c[0]) for pg in PAGES for col in pg["cols"] for c in col
+                           if c and kind_of(c if isinstance(c, str) else c[0], None if isinstance(c, str) else c[1]) == "button"})
+    for nm in slot_buttons:
+        defs.append(("kg button " + nm.lower(), slot_component("button", text=nm.upper())))
     for k in ("knob", "bi", "menu"):
         defs.append(("kg %s cy" % k, slot_component(k, "cy")))
         for acc in ACCENTS:
@@ -917,6 +963,8 @@ def main():
                 name, widget = (ctl if isinstance(ctl, tuple) else (ctl, None))
                 i = pidx(name)
                 k = kind_of(name, widget)
+                if k == "button":
+                    k = "button " + name.lower()
                 y, hh = pg["rows"][r] if pg["rows"] else (GY[r], SLOT_H)
                 ch.append(entry(name, "kg " + k, o(("version", 1), ("handleName", "Data")),
                                 "%d %d %d %d" % (GX[c], y, SLOT_W, hh), [("Data", "Parameter %d" % i)],
@@ -952,6 +1000,10 @@ def main():
                            ("info", o(("version", 1), ("type", "CompleteDescription"))),
                            ("tabs", tabs))))
     (out / "TUI.json").write_text(dump(tui) + "\n")
+    text = (out / "TUI.json").read_text()   # (the pictures only stamped into others: not shipped)
+    for f in out.glob("kg_*.png"):
+        if '"%s"' % f.name not in text:
+            f.unlink()
     first = PAGES[0]
     prog = {}
     for c, col in enumerate(first["cols"]):
@@ -1025,13 +1077,7 @@ def editor_bar(pidx, inval, y=308):
     for nm, param, bw, txt in (("prev", "Prev Slice", 52, None), ("next", "Next Slice", 52, None),
                                ("hear", "Hear Slice", 120, "HEAR"), ("all", "Copy To All", 158, "COPY TO ALL"),
                                ("reset", "Reset Slice", 112, "RESET")):
-        ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_eb_%s_on.png" % nm),
-                                        ("offImage", "kg_eb_%s_off.png" % nm), ("buttonId", 1), ("numButtonsInGroup", 1),
-                                        ("handleName", "Parameter %d" % pidx(param)), ("gestureBehaviour", "Instant")),
-                        "%d %d %d 32" % (x, y, bw), inval=inval))
-        if txt:
-            ch.append(text_entry(nm, txt, "%d %d %d 32" % (x, y, bw), 16, TEXT, "horizontallyCentred verticallyCentred",
-                                 "Bold", inval=inval))
+        ch.append(push(nm, pidx(param), "%d %d %d 32" % (x, y, bw), "kg_eb_%s_off.png" % nm, txt, 14, inval=inval))
         x += bw + 8
     ch.append(radio("close", "kg_eb_close_on.png", "kg_eb_close_off.png", 0, 33, ed, "1196 %d 52 32" % y, inval=inval))
     return ch
@@ -1111,13 +1157,7 @@ def extra_panel(kind, pidx):
                                    ("snap", "Snap To Hit", 150, "SNAP HIT"), ("auto", "Auto Chop", 172, "AUTO CHOP"),
                                    ("undo", "Cut Undo", 112, "UNDO")):
             if nm:
-                ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_cb_%s_on.png" % nm),
-                                                ("offImage", "kg_cb_%s_off.png" % nm), ("buttonId", 1),
-                                                ("numButtonsInGroup", 1), ("handleName", "Parameter %d" % pidx(param)),
-                                                ("gestureBehaviour", "Instant")), "%d 300 %d 44" % (x, bw)))
-                if txt:
-                    ch.append(text_entry(nm, txt, "%d 300 %d 44" % (x, bw), 17, TEXT, "horizontallyCentred verticallyCentred",
-                                         "Bold"))
+                ch.append(push(nm, pidx(param), "%d 300 %d 44" % (x, bw), "kg_cb_%s_off.png" % nm, txt, 15))
             x += bw + 8
         ch.append(text_entry("tip", "TOUCH THE ZOOM: A MARKER MOVES", "%d 300 %d 44" % (x + 4, 1262 - x - 4), 12,
                              FAINT, "right verticallyCentred", "Bold"))
@@ -1135,10 +1175,7 @@ def extra_panel(kind, pidx):
                              "40 382 1200 32", 19, MUTED, "horizontallyCentred verticallyCentred", inval=inval))
         ch.append(text_entry("t3", "ON THE Q-LINKS WHILE YOU HOLD IT. ITS START AND END: F1 AGAIN > EDIT",
                              "40 414 1200 32", 19, MUTED, "horizontallyCentred verticallyCentred", inval=inval))
-        ch.append(entry("next", "Button", o(("version", 2), ("onImage", "kg_eb_next_on.png"),
-                                            ("offImage", "kg_eb_next_off.png"), ("buttonId", 1), ("numButtonsInGroup", 1),
-                                            ("handleName", "Parameter %d" % pidx("Next Slice")),
-                                            ("gestureBehaviour", "Instant")), "614 470 52 32", inval=inval))
+        ch.append(push("next", pidx("Next Slice"), "614 470 52 32", "kg_eb_next_off.png", inval=inval))
         return ch
     if kind == "browser":
         # the folder's rows (a touch: selected; again: open / load), the folder, the last message; UP, the pages, HEAR, LOAD
@@ -1159,16 +1196,11 @@ def extra_panel(kind, pidx):
                                                    "Parameter %d" % pidx("Browse %d" % (r + 1))), "76 %d 860 42" % y))
             ch.append(radio("row", "kg_none_row.png", "kg_none_row.png", r + 1, 11, rt, rect))
         x = 23
-        for nm, param, bw, txt in (("up", "Folder Up", 120, "UP"), ("pgup", "Page Up", 64, None),
+        for nm, param, bw, txt in (("up", "Folder Up", 120, "< BACK"), ("pgup", "Page Up", 64, None),
                                    ("pgdn", "Page Down", 64, None), ("hear", "Hear File", 130, "HEAR"),
                                    ("load", "Load", 220, "OPEN / LOAD")):
-            ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_bb_%s_on.png" % nm),
-                                            ("offImage", "kg_bb_%s_off.png" % nm), ("buttonId", 1), ("numButtonsInGroup", 1),
-                                            ("handleName", "Parameter %d" % pidx(param)), ("gestureBehaviour", "Instant")),
-                            "%d 546 %d 48" % (x, bw)))
-            if txt:
-                ch.append(text_entry(nm, txt, "%d 546 %d 48" % (x, bw), 18, DARK_T if nm == "load" else TEXT,
-                                     "horizontallyCentred verticallyCentred", "Bold"))
+            ch.append(push(nm, pidx(param), "%d 546 %d 48" % (x, bw), "kg_bb_%s_off.png" % nm, txt, 16,
+                           INK if nm == "load" else LIGHT))
             x += bw + 10
         ch.append(entry("page", "Label", label("Value", style(15, FAINT, "right verticallyCentred", "Bold"),
                                                "Parameter %d" % pidx("Browse Page")), "668 540 272 30"))
@@ -1212,11 +1244,9 @@ def extra_panel(kind, pidx):
     elif kind == "resample":                     # RESAMPLE: K-GLITCH's output into a .wav (a press: REC, again: STOP)
         ch.append(entry("panel", "Image", image("kg_panel_rec.png"), "983 196 278 257"))
         ch.append(text_entry("t", "RESAMPLE", "1001 206 242 30", 17, FAINT, weight="Bold"))
-        ch.append(entry("rec", "Button", o(("version", 2), ("onImage", "kg_rec_on.png"), ("offImage", "kg_rec_off.png"),
-                                           ("buttonId", 1), ("numButtonsInGroup", 1),
-                                           ("handleName", "Parameter %d" % pidx("Resample")), ("gestureBehaviour", "Instant")),
-                        "1001 240 242 72"))
-        ch.append(text_entry("b", "REC / STOP", "1001 240 242 72", 24, TEXT, "horizontallyCentred verticallyCentred", "Bold"))
+        ch.append(push("rec", pidx("Resample"), "1001 240 242 72", "kg_rec_off.png", "REC / STOP", 22))
+        ch.append(entry("lit", "Image", image("kg_rec_led.png"), "1225 211 18 18",       # (lit while it records)
+                        inval=["RangedEnabling/1/989/1000/Parameter %d" % pidx("Rec Info")]))
         ch.append(entry("info", "Label", label("Value", style(17, AMB_T, "horizontallyCentred verticallyCentred", "Bold",
                                                          case="Original"), "Parameter %d" % pidx("Rec Info")),
                         "993 322 258 40"))
@@ -1356,10 +1386,7 @@ def seq_grid(pidx):
     for nm, param, txt in (("clear", "Clear Lane", "CLEAR GLITCH"), ("undo", "Undo Lane", "UNDO"),
                            ("rand", "Random Lane", "RANDOM GLITCH")):
         bw = 120 + 6 * len(txt) // 2
-        ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_sb_on.png"), ("offImage", "kg_sb_off.png"),
-                                        ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Parameter %d" % pidx(param)),
-                                        ("gestureBehaviour", "Instant")), "%d 462 %d 32" % (x, bw)))
-        ch.append(text_entry(nm, txt, "%d 462 %d 32" % (x, bw), 13, TEXT, "horizontallyCentred verticallyCentred", "Bold"))
+        ch.append(push(nm, pidx(param), "%d 462 %d 32" % (x, bw), "kg_sb_%d.png" % bw, txt, 12))
         x += bw + 8
     return ch
 
@@ -1375,7 +1402,7 @@ def fx_chain(pidx):
                                           ("buttonId", 1), ("numButtonsInGroup", 1),
                                           ("handleName", "Parameter %d" % pidx("FX%d On" % (k + 1))),
                                           ("gestureBehaviour", "Instant")), "%d 48 64 30" % (x + 214)))
-        ch.append(text_entry("on", "ON", "%d 48 64 30" % (x + 214), 13, TEXT, "horizontallyCentred verticallyCentred", "Bold"))
+        ch.append(text_entry("on", "ON", "%d 48 36 30" % (x + 176), 13, TEXT, "right verticallyCentred", "Bold"))
         ch.append(at("kg chip type", "FX%d Type" % (k + 1), "%d 82 278 32" % x, pidx))
         ch.append(at("kg chip mix", "FX%d Mix" % (k + 1), "%d 118 278 32" % x, pidx))
         for t, abc in enumerate(FX_ABC):
@@ -1455,8 +1482,10 @@ def grid_pngs(out):
     im = rubber(SCW, 44, False, r=7, inset=2)
     rr(ImageDraw.Draw(im), [10 * SS, 6 * SS, (SCW - 10) * SS, 8 * SS], SS, fill=(150, 156, 166, 255))
     down(im, (SCW, 44)).save(out / "kg_sq_offb.png", optimize=True)
+    for txt in ("CLEAR GLITCH", "UNDO", "RANDOM GLITCH"):
+        bw = 120 + 6 * len(txt) // 2
+        button(out / ("kg_sb_%d.png" % bw), bw, 32, False, r=8)
     for st in (False, True):
-        button(out / ("kg_sb_%s.png" % ("on" if st else "off")), 160, 32, st, r=8)
         pill(out / ("kg_fxon_%s.png" % ("on" if st else "off")), 64, 30, st)
 
 

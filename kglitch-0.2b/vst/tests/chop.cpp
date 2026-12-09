@@ -381,7 +381,7 @@ int main(int argc, char** argv)
         check(D(mode) == "MANUAL" && nSl() == nAuto && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005,
               "UNDO: AUTO CHOP undone, the player's cut back (" + D(mode) + ", slice 5 from " + D(cst) + ")");
         check(fx->getParameter(fx, cundo) < 0.5f, "UNDO goes back up");
-        fx->setParameter(fx, cundo, 1.0f);
+        fx->setParameter(fx, cundo, 0.0f);      // (as the MPC presses it again: its toggle back to 0)
         render(0.05, [] {});
         check(nSl() == nAuto + 1 && std::fabs(std::atof(D(cen).c_str()) - sEnd) < 0.0005,
               "UNDO: MERGE undone (" + std::to_string(nSl()) + " slices, slice 5 to " + D(cen) + ")");
@@ -443,8 +443,8 @@ int main(int argc, char** argv)
                 if (D(r1 + 2 * k).find(s) != std::string::npos) return k;
             return -1;
         };
-        auto touch = [&](int k) {             // a touch on the row, then again: open it / load it
-            for (int t = 0; t < 2; ++t) {
+        auto touch = [&](int k, int times = 2) {   // a touch on the row (a folder opens), again: a file loads
+            for (int t = 0; t < times; ++t) {
                 fx->setParameter(fx, row, (float)(k + 1) / 10.0f);
                 pump(0.03);
             }
@@ -452,10 +452,24 @@ int main(int argc, char** argv)
         fx->setParameter(fx, autoH, 0.0f);
         CHECKU(until([&] { return D(path) == "DRIVES" && rowOf("(THIS DRIVE)") >= 0; }, 3.0),
               "the SAMPLE page lists the drives (" + D(path) + ", " + D(r1) + ")");
-        touch(rowOf("(THIS DRIVE)"));
-        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "the drive opened: " + D(path) + " (" + D(r1) + ")");
-        touch(rowOf("Loops /"));
+        touch(rowOf("(THIS DRIVE)"), 1);
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "one touch: the drive opened: " + D(path) + " (" + D(r1) + ")");
+        check(D(r1) == ".. BACK", "a folder's first row: " + D(r1));
+        touch(rowOf("Loops /"), 1);
         CHECKU(until([&] { return rowOf("dnb loop 172.wav") >= 0; }, 3.0), "its folder Loops: " + D(r1) + " / " + D(r1 + 2));
+        touch(0, 1);                            // .. BACK: the drive again, then Loops once more
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), ".. BACK: " + D(path));
+        // UP as the MPC presses it: its one-button toggle sends 1, then 0, then 1 ... (each a press)
+        fx->setParameter(fx, up, 1.0f);
+        CHECKU(until([&] { return D(path) == "DRIVES"; }, 3.0), "UP (the MPC's 1): " + D(path));
+        touch(rowOf("(THIS DRIVE)"), 1);
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "the drive again: " + D(path));
+        fx->setParameter(fx, up, 0.0f);
+        CHECKU(until([&] { return D(path) == "DRIVES"; }, 3.0), "UP again (the MPC's 0): " + D(path));
+        touch(rowOf("(THIS DRIVE)"), 1);
+        CHECKU(until([&] { return rowOf("Loops /") >= 0; }, 3.0), "and the drive: " + D(path));
+        touch(rowOf("Loops /"), 1);
+        CHECKU(until([&] { return rowOf("dnb loop 172.wav") >= 0; }, 3.0), "Loops: " + D(r1 + 2));
         setChoice(to, 0, 4);
         touch(rowOf("dnb loop 172.wav"));
         CHECKU(until([&] { return D(ub) == "DNB LOOP 172"; }, 5.0), "loaded as a break: User Break " + D(ub) + " (" + D(info) + ")");
