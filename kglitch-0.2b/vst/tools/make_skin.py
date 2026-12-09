@@ -55,7 +55,7 @@ def argb(c, a=255):
 # (knob whose double tap lists the choices), toggle, button (momentary), step (a SEQ pad); None: empty.
 BI = {"Snare S.Tune", "Hat S.Tune", "Clap S.Tune", "Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
 BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane", "Ord Random", "Ord Undo", "Ord Clear", "Export MIDI", "Export Slices",
-           "Split", "Merge", "Snap To Hit", "Auto Chop"}
+           "Split", "Merge", "Snap To Hit", "Auto Chop", "Cut Undo", "Resample"}
 BI |= {"Pad Pitch"}
 # the player's own sounds: their names are the files found when the plugin loads, so no fixed list on the skin (the MPC
 # shows the plugin's own text; the knob runs through the 17 places)
@@ -69,7 +69,7 @@ ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k fo
 DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step", "Slice Count", "Held Slice"] + \
           ["Wave %d" % c for c in range(1, 65)] + ["Browse Path", "Browse Info", "Browse Page", "Browse Hi"] + \
           ["Browse %d" % r for r in range(1, 11)] + ["Browse Kind %d" % r for r in range(1, 11)] + \
-          ["Zoom %d" % c for c in range(1, 97)] + ["Zoom Start", "Zoom End", "Zoom Pos", "Cut Info"]
+          ["Zoom %d" % c for c in range(1, 97)] + ["Zoom Start", "Zoom End", "Zoom Pos", "Cut Info", "Rec Info"]
 WAVE_COLS, WAVE_LV = 64, 14
 # the wave's colours (the plugin's): the loop's own six, by where a column's energy lies (lows red, mids green, highs
 # blue, as the FM-1's RGB strip), then the slice playing (white) and the slice edited (amber)
@@ -141,7 +141,7 @@ page(2, "SOUND", "DRUMS", [["Snare Preset", "Snare Level", "Snare Tune", "Snare 
                            ["Hat Preset", "Hat Level", "Hat Tune", "Hat Decay"],
                            ["Clap Preset", "Clap Level", "Clap Tune", "Clap Decay"], ["Snare Tone", "Hat Tone", "Clap Tone", "Drums Vol"]])
 page(2, "SOUND", "MIX", [["Kick Vol", "Drums Vol", "Duck", "Duck Rel"], ["Drums Path", "Drum Filter", "Drum Flt", "Drum Seq"],
-                         ["Break Lvl", "FX Wet", "Master", "Status"], [None, None, None, None]], extra=["padmap"])
+                         ["Break Lvl", "FX Wet", "Master", "Status"], [None, None, None, None]], extra=["padmap", "resample"])
 page(3, "BREAK", "PLAY", [["Break", "Sound", "Pitch", "Pitch Mode"], ["Gate", "Swing", "Key Snap", "Half Time"],
                           ["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"], ["DJ Filter", "FX Wet", "Break Lvl", "Master"]])
 page(3, "BREAK", "GEN", [["Complexity", "Anchor", "Rolls", "Fills"], ["Phrase", "Chaos", "Math", "Chaos Rolls"],
@@ -692,7 +692,8 @@ def edit_pngs(out):
     ImageDraw.Draw(head).rectangle([0, 0, 1, ZH - 1], fill=(255, 255, 255, 240))
     head.save(out / "kg_zhead.png", optimize=True)
     Image.new("RGBA", (ZCW, ZH), (0, 0, 0, 0)).save(out / "kg_none_z.png", optimize=True)
-    for nm, bw in (("prev", 56), ("next", 56), ("hear", 112), ("split", 132), ("merge", 132), ("snap", 150), ("auto", 172)):
+    for nm, bw in (("prev", 56), ("next", 56), ("hear", 112), ("split", 132), ("merge", 132), ("snap", 150), ("auto", 172),
+                   ("undo", 112)):
         icon = nm if nm in ("prev", "next") else None
         button(out / ("kg_cb_%s_off.png" % nm), bw, 44, False, r=9, icon=icon)
         button(out / ("kg_cb_%s_on.png" % nm), bw, 44, True, col=AMBER, r=9, icon=icon)
@@ -829,6 +830,9 @@ def main():
     panel_png(out / "kg_panel2.png", 598, 559)
     panel_png(out / "kg_panel_row.png", 598, 107)
     panel_png(out / "kg_panel_slot.png", 278, 107)
+    panel_png(out / "kg_panel_rec.png", 278, 257)
+    button(out / "kg_rec_off.png", 242, 72, False, r=12)
+    button(out / "kg_rec_on.png", 242, 72, True, col=(255, 70, 60), r=12)
     loop_pngs(out)
     cell_png(out / "kg_cell_a.png", 136, 108, AMBER)
 
@@ -1104,7 +1108,8 @@ def extra_panel(kind, pidx):
         for nm, param, bw, txt in (("prev", "Prev Slice", 56, None), ("next", "Next Slice", 56, None),
                                    ("hear", "Hear Slice", 112, "HEAR"), (None, None, 16, None),
                                    ("split", "Split", 132, "SPLIT"), ("merge", "Merge", 132, "MERGE"),
-                                   ("snap", "Snap To Hit", 150, "SNAP HIT"), ("auto", "Auto Chop", 172, "AUTO CHOP")):
+                                   ("snap", "Snap To Hit", 150, "SNAP HIT"), ("auto", "Auto Chop", 172, "AUTO CHOP"),
+                                   ("undo", "Cut Undo", 112, "UNDO")):
             if nm:
                 ch.append(entry(nm, "Button", o(("version", 2), ("onImage", "kg_cb_%s_on.png" % nm),
                                                 ("offImage", "kg_cb_%s_off.png" % nm), ("buttonId", 1),
@@ -1114,7 +1119,7 @@ def extra_panel(kind, pidx):
                     ch.append(text_entry(nm, txt, "%d 300 %d 44" % (x, bw), 17, TEXT, "horizontallyCentred verticallyCentred",
                                          "Bold"))
             x += bw + 8
-        ch.append(text_entry("tip", "TOUCH THE ZOOM: THE NEAREST MARKER MOVES", "%d 300 %d 44" % (x + 8, 1262 - x - 8), 14,
+        ch.append(text_entry("tip", "TOUCH THE ZOOM: A MARKER MOVES", "%d 300 %d 44" % (x + 4, 1262 - x - 4), 12,
                              FAINT, "right verticallyCentred", "Bold"))
         return ch
     if kind == "editsheet":                     # (under the slots)
@@ -1204,6 +1209,23 @@ def extra_panel(kind, pidx):
                 ch.append(text_entry("num", "E%02d" % (n + 1), "%d %d 120 26" % (x + 10, y + 6), 15, MUTED, inval=inv))
                 ch.append(text_entry("fx", names[b * 16 + n + 1], "%d %d 124 60" % (x + 6, y + 36), 17, TEXT,
                                      "horizontallyCentred verticallyCentred", "Bold", inval=inv))
+    elif kind == "resample":                     # RESAMPLE: K-GLITCH's output into a .wav (a press: REC, again: STOP)
+        ch.append(entry("panel", "Image", image("kg_panel_rec.png"), "983 196 278 257"))
+        ch.append(text_entry("t", "RESAMPLE", "1001 206 242 30", 17, FAINT, weight="Bold"))
+        ch.append(entry("rec", "Button", o(("version", 2), ("onImage", "kg_rec_on.png"), ("offImage", "kg_rec_off.png"),
+                                           ("buttonId", 1), ("numButtonsInGroup", 1),
+                                           ("handleName", "Parameter %d" % pidx("Resample")), ("gestureBehaviour", "Instant")),
+                        "1001 240 242 72"))
+        ch.append(text_entry("b", "REC / STOP", "1001 240 242 72", 24, TEXT, "horizontallyCentred verticallyCentred", "Bold"))
+        ch.append(entry("info", "Label", label("Value", style(17, AMB_T, "horizontallyCentred verticallyCentred", "Bold",
+                                                         case="Original"), "Parameter %d" % pidx("Rec Info")),
+                        "993 322 258 40"))
+        ch.append(text_entry("h1", "WHAT K-GLITCH PLAYS, 24-BIT", "993 368 258 26", 13, MUTED,
+                             "horizontallyCentred verticallyCentred"))
+        ch.append(text_entry("h2", "K-GLITCH/EXPORTS/RESAMPLE", "993 394 258 26", 13, MUTED,
+                             "horizontallyCentred verticallyCentred"))
+        ch.append(text_entry("h3", "THEN LOAD IT: F1 > SAMPLE", "993 420 258 26", 13, MUTED,
+                             "horizontallyCentred verticallyCentred"))
     elif kind == "padmap":
         ch.append(entry("panel", "Image", image("kg_panel_slot.png"), "983 45 278 107"))
         ch.append(text_entry("t", "SLICE PADS: F1 > PADS", "1000 60 250 76", 20, AMB_T, weight="Bold"))

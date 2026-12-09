@@ -309,7 +309,7 @@ int main(int argc, char** argv)
     {
         int sens = P("Chop Sens"), cst = P("Slice Start"), cen = P("Slice End"), zoom = P("Zoom"), split = P("Split"),
             merge = P("Merge"), snap = P("Snap To Hit"), autoc = P("Auto Chop"), cinfo = P("Cut Info"), zs = P("Zoom Start"),
-            zz = P("Zoom 1");
+            zz = P("Zoom 1"), cundo = P("Cut Undo");
         auto nSl = [&] { std::string i = D(info); size_t k = i.find(" SL"); size_t b = i.rfind("  ", k);
                          return k == std::string::npos || b == std::string::npos ? -1 : std::atoi(i.c_str() + b + 2); };
         fx->setParameter(fx, edit, 0.0f);
@@ -375,10 +375,32 @@ int main(int argc, char** argv)
         render(0.1, [] {});
         check(D(mode) == "TRANSIENT" && std::fabs(std::atof(D(cst).c_str()) - s0) < 0.0005,
               "AUTO CHOP: TRANSIENT again, slice 5 from " + D(cst));
+        // UNDO: step by step back (AUTO CHOP, MERGE, SPLIT, the second move)
+        fx->setParameter(fx, cundo, 1.0f);
+        render(0.05, [] {});
+        check(D(mode) == "MANUAL" && nSl() == nAuto && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005,
+              "UNDO: AUTO CHOP undone, the player's cut back (" + D(mode) + ", slice 5 from " + D(cst) + ")");
+        check(fx->getParameter(fx, cundo) < 0.5f, "UNDO goes back up");
+        fx->setParameter(fx, cundo, 1.0f);
+        render(0.05, [] {});
+        check(nSl() == nAuto + 1 && std::fabs(std::atof(D(cen).c_str()) - sEnd) < 0.0005,
+              "UNDO: MERGE undone (" + std::to_string(nSl()) + " slices, slice 5 to " + D(cen) + ")");
+        fx->setParameter(fx, cundo, 1.0f);
+        render(0.05, [] {});
+        check(nSl() == nAuto && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005, "UNDO: SPLIT undone (" +
+              std::to_string(nSl()) + " slices)");
+        fx->setParameter(fx, cundo, 1.0f);
+        render(0.05, [] {});
+        check(std::fabs(std::atof(D(cst).c_str()) - s0) < 0.003 && D(mode) == "MANUAL",
+              "UNDO: the start's move undone, on its hit again (" + D(cst) + ")");
         fx->dispatcher(fx, effSetChunk, 0, (VstIntPtr)sv9.size(), sv9.data(), 0.0f);
         render(0.2, [] {});
         check(D(mode) == "MANUAL" && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005,
               "a project loaded: its own cut again (" + D(mode) + ", slice 5 from " + D(cst) + ")");
+        fx->setParameter(fx, cundo, 1.0f);
+        render(0.05, [] {});
+        check(D(mode) == "MANUAL" && std::fabs(std::atof(D(cst).c_str()) - s1) < 0.0005,
+              "UNDO after a project loaded: nothing (its steps let go)");
         std::set<std::string> heard;
         render(3.0, [&] { heard.insert(D(slice)); });
         check(heard.size() > 8, "the cut played (" + std::to_string(heard.size()) + " slices seen)");
@@ -396,7 +418,8 @@ int main(int argc, char** argv)
         for (int k = 0; k < 2; ++k) root = root.substr(0, root.find_last_of('/'));
         int brs = P("Browse"), row = P("Browse Row"), up = P("Folder Up"), to = P("Load To"), path = P("Browse Path"),
             info = P("Browse Info"), r1 = P("Browse 1"), autoH = P("Auto Hear"), clapS = P("Clap Smp"),
-            expM = P("Export MIDI"), expS = P("Export Slices"), lplay = P("Loop Play"), velo = P("Velocity");
+            expM = P("Export MIDI"), expS = P("Export Slices"), lplay = P("Loop Play"), velo = P("Velocity"),
+            resmp = P("Resample"), rinfo = P("Rec Info");
         (void)brs;
         const int B = 128;
         std::vector<float> l(B), r(B);
@@ -462,14 +485,54 @@ int main(int argc, char** argv)
         check(m.size() > 22 && m[0] == 'M' && m[1] == 'T' && ons == 8 && first == 57,
               "the .mid: " + std::to_string(ons) + " notes, the first " + std::to_string(first) + " (" + mid + ")");
         fx->setParameter(fx, expS, 1.0f);
-        CHECKU(until([&] { return D(info) == "8 SLICES IN K-GLITCH/EXPORTS"; }, 3.0), "EXPORT SLICES: " + D(info));
+        CHECKU(until([&] { return D(info) == "8 SLICES + .XPM IN EXPORTS"; }, 3.0), "EXPORT SLICES: " + D(info));
         int wavs = 0;
         if (DIR* dd = opendir((root + "/K-GLITCH/Exports/DNB LOOP 172 SLICES").c_str())) {
             while (dirent* e = readdir(dd)) wavs += std::strstr(e->d_name, ".wav") != nullptr;
             closedir(dd);
         }
         check(wavs == 8, "8 .wav in its folder (" + std::to_string(wavs) + ")");
+        {                                       // the MPC drum program: 128 pads, the 8 slices on B01-B08 (notes 53-60)
+            std::ifstream xf(root + "/K-GLITCH/Exports/DNB LOOP 172 SLICES/DNB LOOP 172.xpm", std::ios::binary);
+            std::string x((std::istreambuf_iterator<char>(xf)), std::istreambuf_iterator<char>());
+            auto count = [&](const std::string& s) { size_t n = 0; for (size_t a = x.find(s); a != std::string::npos; a = x.find(s, a + 1)) ++n; return n; };
+            size_t b01 = x.find("<Instrument number=\"17\">"), b01s = x.find("<SampleName>DNB LOOP 172 B01</SampleName>");
+            size_t pn17 = x.find("<PadNote number=\"17\">");
+            check(x.compare(0, 5, "<?xml") == 0 && x.size() > 20 && x.compare(x.size() - 15, 15, "</MPCVObject>\r\n") == 0 &&
+                  count("<Instrument number=") == 128 && count("<SampleName>DNB LOOP 172 ") == 8 &&
+                  b01 != std::string::npos && b01s > b01 && b01s < x.find("<Instrument number=\"18\">") &&
+                  pn17 != std::string::npos && x.find("<Note>53</Note>", pn17) == pn17 + 31,
+                  "the .xpm: 128 pads, 8 slices from B01 (note 53), " + std::to_string(x.size()) + " bytes");
+        }
         for (int i = 0; i < 32; ++i) setChoice(ord[i], 0, 66);
+
+        // RESAMPLE: a press records K-GLITCH's output, a press again ends it: a 24-bit stereo .wav, the SAMPLE page on it
+        check(D(rinfo) == "PRESS RESAMPLE TO RECORD", "RESAMPLE: " + D(rinfo));
+        fx->setParameter(fx, resmp, 1.0f);
+        render(1.0, [] {});
+        check(D(rinfo).compare(0, 5, "REC  ") == 0, "RESAMPLE recording: " + D(rinfo));
+        fx->setParameter(fx, resmp, 1.0f);
+        CHECKU(until([&] { return D(info).compare(0, 10, "RESAMPLED ") == 0; }, 3.0), "RESAMPLE ended: " + D(info));
+        {
+            std::ifstream rf(root + "/K-GLITCH/Exports/Resample/RESAMPLE 170 BPM.wav", std::ios::binary);
+            std::vector<uint8_t> w((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+            auto u32 = [&](size_t a) { return (uint32_t)w[a] | (uint32_t)w[a + 1] << 8 | (uint32_t)w[a + 2] << 16 | (uint32_t)w[a + 3] << 24; };
+            uint32_t frames = w.size() >= 44 ? u32(40) / 6u : 0u;
+            double e = 0.0;
+            for (size_t a = 44; a + 3 <= w.size(); a += 3) {
+                int32_t v = (int32_t)((uint32_t)w[a] << 8 | (uint32_t)w[a + 1] << 16 | (uint32_t)w[a + 2] << 24) >> 8;
+                e += (double)v * v;
+            }
+            double lv = frames ? std::sqrt(e / (2.0 * frames)) / 8388607.0 : 0.0;
+            check(w.size() >= 44 && w[22] == 2 && w[34] == 24 && u32(24) == 44100u && w.size() == 44u + frames * 6u &&
+                  frames > 43000u && frames < 45100u && lv > 0.01,
+                  "the .wav: " + std::to_string(frames) + " frames, 24-bit stereo, level " + std::to_string(lv));
+        }
+        check(D(path).find("Resample") != std::string::npos && D(rinfo).find("S IN EXPORTS/RESAMPLE") != std::string::npos,
+              "the SAMPLE page on it (" + D(path) + "), " + D(rinfo));
+        check(fx->getParameter(fx, resmp) < 0.5f, "RESAMPLE goes back up");
+        fx->setParameter(fx, up, 1.0f);
+        CHECKU(until([&] { return rowOf("Resample /") >= 0; }, 3.0), "FOLDER UP: " + D(path));
 
         // LOOP PLAY: PADS ONLY: nothing plays with the MPC but the pads (its sequence); D01 GATE: the loop while D01 held
         setChoice(lplay, 1, 3);

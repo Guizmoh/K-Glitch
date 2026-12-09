@@ -486,6 +486,220 @@ bool writeWav16(const std::string& path, const int16_t* x, size_t n, uint32_t ra
     return std::fclose(f) == 0;
 }
 
+// An MPC drum program (.xpm, the MPC 2.x format): 128 pads, each the program's own blank settings, the pads given a sample
+// playing it whole (its layer 1: the .wav of that name next to the .xpm). note[p] is pad p's MIDI note (pad 1 = A01).
+struct XpmPad
+{
+    std::string sample;                  // the .wav's name without .wav ("": an empty pad)
+    uint32_t frames = 0u;
+    int muteGroup = 0;
+};
+std::string xmlEsc(const std::string& v)
+{
+    std::string o;
+    for (char c : v) {
+        if (c == '&') o += "&amp;";
+        else if (c == '<') o += "&lt;";
+        else if (c == '>') o += "&gt;";
+        else if (c == '"') o += "&quot;";
+        else if (c == '\'') o += "&apos;";
+        else o += c;
+    }
+    return o;
+}
+bool writeXpm(const std::string& path, const std::string& name, const XpmPad (&pad)[128], const int (&note)[128])
+{
+    std::string x;
+    x.reserve(1u << 21);
+    auto L = [&](int ind, const std::string& t) { x.append((size_t)ind, ' '); x += t; x += '\n'; };
+    auto T = [&](int ind, const char* tag, const std::string& v) { L(ind, std::string("<") + tag + ">" + v + "</" + tag + ">"); };
+    auto F = [&](int ind, const char* tag, double v) { char b[32]; std::snprintf(b, sizeof b, "%.6f", v); T(ind, tag, b); };
+    auto I = [&](int ind, const char* tag, long v) { T(ind, tag, std::to_string(v)); };
+    auto B = [&](int ind, const char* tag, bool v) { T(ind, tag, v ? "True" : "False"); };
+    auto route = [&](int ind, int r) {
+        L(ind, "<AudioRoute>");
+        I(ind + 2, "AudioRoute", r);
+        I(ind + 2, "AudioRouteSubIndex", 0);
+        I(ind + 2, "AudioRouteChannelBitmap", 3);
+        B(ind + 2, "InsertsEnabled", true);
+        L(ind, "</AudioRoute>");
+    };
+    auto common = [&](int ind, double vol) {
+        B(ind, "CueBusEnable", false);
+        route(ind, ind == 4 ? 2 : 0);
+        for (const char* sn : {"Send1", "Send2", "Send3", "Send4"}) F(ind, sn, 0.0);
+        F(ind, "Volume", vol);
+        B(ind, "Mute", false);
+        B(ind, "Solo", false);
+        F(ind, "Pan", 0.5);
+        I(ind, "AutomationFilter", 1);
+    };
+    L(0, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+    L(0, "");
+    L(0, "<MPCVObject>");
+    L(2, "<Version>");
+    T(4, "File_Version", "2.1");
+    T(4, "Application", "MPC-V");
+    T(4, "Application_Version", "2.15.1.1");
+    T(4, "Platform", "Linux");
+    L(2, "</Version>");
+    L(2, "<Program type=\"Drum\">");
+    T(4, "ProgramName", xmlEsc(name));
+    {                                    // (a JSON object, written escaped as the MPC writes it)
+        const std::string q = "&quot;";
+        x += "    <ProgramPads-v2.10>{\n";
+        x += "    " + q + "ProgramPads-v2.10" + q + ": {\n";
+        x += "        " + q + "Universal" + q + ": {\n            " + q + "value0" + q + ": true\n        },\n";
+        x += "        " + q + "Type" + q + ": {\n            " + q + "value0" + q + ": 1\n        },\n";
+        x += "        " + q + "universalPad" + q + ": 32512,\n";
+        x += "        " + q + "pads" + q + ": {\n";
+        for (int i = 0; i < 128; ++i)
+            x += "            " + q + "value" + std::to_string(i) + q + ": 0" + (i < 127 ? ",\n" : "\n");
+        x += "        },\n";
+        x += "        " + q + "UnusedPads" + q + ": {\n            " + q + "value0" + q + ": 1\n        }\n";
+        x += "    }\n}</ProgramPads-v2.10>\n";
+    }
+    common(4, 0.706562);
+    F(4, "Pitch", 0.0);
+    I(4, "TuneCoarse", 0);
+    I(4, "TuneFine", 0);
+    B(4, "Mono", false);
+    I(4, "Program_Polyphony", 16);
+    F(4, "PortamentoTime", 0.0);
+    B(4, "PortamentoLegato", false);
+    B(4, "PortamentoQuantized", false);
+    I(4, "Program.Xfader.Route", 0);
+    L(4, "<Instruments>");
+    for (int p = 0; p < 128; ++p) {
+        const XpmPad& P = pad[p];
+        const int in = 8;
+        L(6, "<Instrument number=\"" + std::to_string(p + 1) + "\">");
+        common(in, 0.707946);
+        F(in, "FilterKeytrack", 0.0);
+        I(in, "FilterType", P.sample.empty() ? 2 : 0);   // (a pad with a sample: no filter, as the MPC loads one)
+        F(in, "Cutoff", 1.0);
+        for (const char* t : {"Resonance", "FilterEnvAmt", "AfterTouchToFilter", "VelocityToFilter", "VelocityToFilterEnvelope",
+                              "VelocityToStart", "VelocityToFilterAttack"})
+            F(in, t, 0.0);
+        for (const char* e : {"Filter", "Volume", "Pitch"}) {
+            std::string E = e;
+            auto adsr = [&]() {
+                F(in, (E + "Attack").c_str(), 0.0);
+                F(in, (E + "Decay").c_str(), 0.047244);
+                F(in, (E + "Sustain").c_str(), 1.0);
+                F(in, (E + "Release").c_str(), 0.0);
+                F(in, (E + "AttackCurve").c_str(), 0.375);
+                F(in, (E + "DecayCurve").c_str(), 0.375);
+                F(in, (E + "ReleaseCurve").c_str(), 0.375);
+            };
+            auto hold = [&]() {
+                F(in, (E + "Hold").c_str(), 0.0);
+                B(in, (E + "DecayType").c_str(), true);
+                B(in, (E + "ADEnvelope").c_str(), true);
+            };
+            if (E == "Filter") { adsr(); hold(); }
+            else { hold(); adsr(); }
+        }
+        F(in, "PitchEnvAmount", 0.5);
+        F(in, "VelocityToPitch", 0.0);
+        F(in, "VelocityToVolumeAttack", 0.0);
+        F(in, "VelocitySensitivity", 1.0);
+        F(in, "VelocityToPan", 0.0);
+        F(in, "RandomizationScale", 1.0);
+        for (const char* t : {"AttackRandom", "DecayRandom", "CutoffRandom", "ResonanceRandom"}) F(in, t, 0.0);
+        L(in, "<LFO LfoNum=\"0\">");
+        T(in + 2, "Type", "Sine");
+        F(in + 2, "Rate", 0.5);
+        I(in + 2, "Sync", 0);
+        B(in + 2, "Reset", false);
+        for (const char* t : {"LfoPitch", "LfoCutoff", "LfoVolume", "LfoPan"}) F(in + 2, t, 0.0);
+        L(in, "</LFO>");
+        L(in, "<DrumPadEffects>");
+        static const int FXT[8] = {0, 9, 1, 2, 3, 7, 4, 13};
+        for (int k = 0; k < 8; ++k)
+            L(in + 2, "<DrumPadEffect Num=\"" + std::to_string(k) + "\" Parameter=\"0.0\" Type=\"" + std::to_string(FXT[k]) + "\"/>");
+        L(in, "</DrumPadEffects>");
+        I(in, "TuneCoarse", 0);
+        I(in, "TuneFine", 0);
+        B(in, "Mono", true);
+        I(in, "Polyphony", 1);
+        I(in, "LowNote", 0);
+        I(in, "HighNote", 127);
+        B(in, "IgnoreBaseNote", false);
+        I(in, "ZonePlay", 1);
+        I(in, "MuteGroup", P.muteGroup);
+        for (const char* t : {"MuteTarget1", "MuteTarget2", "MuteTarget3", "MuteTarget4", "SimultTarget1", "SimultTarget2",
+                              "SimultTarget3", "SimultTarget4", "TriggerMode"})
+            I(in, t, 0);
+        F(in, "WarpTempo", 120.0);
+        B(in, "BpmLock", true);
+        B(in, "WarpEnable", false);
+        I(in, "StretchPercentage", 100);
+        B(in, "EditAllLayers", false);
+        L(in, "<Layers>");
+        for (int ly = 1; ly <= 4; ++ly) {
+            const int il = in + 4;
+            bool has = ly == 1 && !P.sample.empty();
+            L(in + 2, "<Layer number=\"" + std::to_string(ly) + "\">");
+            B(il, "Active", true);
+            F(il, "Volume", 1.0);
+            F(il, "Pan", 0.5);
+            F(il, "Pitch", 0.0);
+            I(il, "TuneCoarse", 0);
+            I(il, "TuneFine", 0);
+            I(il, "VelStart", 0);
+            I(il, "VelEnd", 127);
+            for (const char* t : {"SampleStart", "SampleEnd", "LoopStart", "LoopEnd", "LoopCrossfadeLength", "LoopTune", "RootNote"})
+                I(il, t, 0);
+            B(il, "KeyTrack", false);
+            T(il, "SampleName", has ? xmlEsc(P.sample) : std::string());
+            for (const char* t : {"PitchRandom", "VolumeRandom", "PanRandom", "OffsetRandom"}) F(il, t, 0.0);
+            T(il, "SampleFile", "");
+            I(il, "SliceIndex", 129);
+            I(il, "Direction", 0);
+            I(il, "Offset", 0);
+            I(il, "SliceStart", 0);
+            I(il, "SliceEnd", has && P.frames ? (long)P.frames - 1 : 0);
+            I(il, "SliceLoopStart", 0);
+            I(il, "SliceLoop", 0);
+            I(il, "SliceLoopCrossFadeLength", -1);
+            F(il, "SliceTailPosition", 0.5);
+            F(il, "SliceTailLength", 0.0);
+            L(in + 2, "</Layer>");
+        }
+        L(in, "</Layers>");
+        L(6, "</Instrument>");
+    }
+    L(4, "</Instruments>");
+    L(4, "<PadNoteMap>");
+    for (int p = 0; p < 128; ++p) {
+        L(6, "<PadNote number=\"" + std::to_string(p + 1) + "\">");
+        I(8, "Note", note[p] & 127);
+        L(6, "</PadNote>");
+    }
+    L(4, "</PadNoteMap>");
+    L(4, "<PadGroupMap>");
+    for (int p = 0; p < 128; ++p) {
+        L(6, "<PadGroup number=\"" + std::to_string(p + 1) + "\">");
+        I(8, "Group", 0);
+        L(6, "</PadGroup>");
+    }
+    L(4, "</PadGroupMap>");
+    L(4, "<QLinkAssignments/>");
+    L(2, "</Program>");
+    L(0, "</MPCVObject>");
+    std::string crlf;                    // (the MPC's own line ends)
+    crlf.reserve(x.size() + x.size() / 16u);
+    for (char c : x) {
+        if (c == '\n') crlf += '\r';
+        crlf += c;
+    }
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(crlf.data(), 1, crlf.size(), f) == crlf.size();
+    return std::fclose(f) == 0 && ok;
+}
+
 // The folders the player's sounds are read from: K-GLITCH/<what> at the root of the drive the plugin is on (next to
 // "VST2 Plugins", kept when the plugin is updated), then the plugin's own Content/User <what>.
 std::vector<std::string> userWavs(const char* what)
@@ -725,6 +939,7 @@ public:
         std::fill(shown_, shown_ + kShown, -1);
         for (auto& c : smpCur_) c.store(-1);
         for (uint32_t i = 0; i < kPQ; ++i) pq_[i].seq.store(i);
+        if (owner_) recRing_.assign((size_t)kRecRing * 2u, 0.0f);
         if (owner_) worker_ = std::thread([this] { work(); });   // the SAMPLE page's files, the exports
     }
 
@@ -761,8 +976,9 @@ public:
     int pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset, pSlFilt, pSlCut, pSlRes;
     int pLoopPlay, pVel, pChopSens, pBrSel, pBrRowT, pBrOpen, pBrUp, pBrHear, pBrPgUp, pBrPgDn, pBrTo, pBrAuto, pExpMidi, pExpSl;
     int pBrPath, pBrInfo, pBrPage, pBrHi, pBrRow[10], pBrKind[10];
-    int pCutStart, pCutEnd, pCutZoom, pCutTouch, pCutSplit, pCutMerge, pCutHit, pCutAuto, pZeroSnap, pUiLast = -2;
-    int pZw[kZoomCols], pZStart, pZEnd, pZPos, pCutInfo;
+    int pCutStart, pCutEnd, pCutZoom, pCutTouch, pCutSplit, pCutMerge, pCutHit, pCutAuto, pZeroSnap, pCutUndo, pResample,
+        pUiLast = -2;
+    int pZw[kZoomCols], pZStart, pZEnd, pZPos, pCutInfo, pRecInfo;
     int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pSlCount, pHeld, pWave[kWaveCols];
     int pDispFirst = -1, pDispLast = -2;
 
@@ -1023,7 +1239,9 @@ public:
             pCutHit = ui(boolParam("cuthit", "Snap To Hit", false));
             pCutAuto = ui(boolParam("cutauto", "Auto Chop", false));
             pZeroSnap = ui(boolParam("zerosnap", "Zero Snap", true));
-            pUiLast = pZeroSnap;
+            pCutUndo = ui(boolParam("cutundo", "Cut Undo", false));
+            pResample = ui(boolParam("resample", "Resample", false));
+            pUiLast = pResample;
         }
         // the display (last, so nothing saved moves when it grows)
         auto ro = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -1054,7 +1272,8 @@ public:
         pZEnd = ro(intParam("zend", "Zoom End", 0, kZoomCols, kZoomCols));
         pZPos = ro(intParam("zpos", "Zoom Pos", 0, kZoomCols, kZoomCols));
         pCutInfo = ro(intParam("cutinfo", "Cut Info", 0, 999, 0));
-        pDispLast = pCutInfo;
+        pRecInfo = ro(intParam("recinfo", "Rec Info", 0, 999, 0));
+        pDispLast = pRecInfo;
         int st = !owner_ ? 1 : nBank_ == 0 ? 2 : 0;
         set(pStatus, (float)st);
     }
@@ -1237,6 +1456,18 @@ public:
                 else set(pBrSel, (float)clampi(brSel_.load() + (b.cmd == -1 ? -kRows : kRows), 0, std::max(0, n - 1)));
                 return true;
             }
+        if (index == pResample) {                 // RESAMPLE: a press starts the take, a press again ends it
+            if (press) {
+                momentary_ |= 1u << 15;
+                int st = recState_.load();
+                if (st == 0) {
+                    recFrames_.store(0u);
+                    recState_.store(1);
+                } else if (st == 1)
+                    recState_.store(2);
+            }
+            return true;
+        }
         return index == pBrTo || index == pBrAuto;
     }
     // (audio thread, in process) the page's buttons back up, and told to the MPC
@@ -1245,8 +1476,8 @@ public:
         uint32_t m = momentary_;
         momentary_ = 0u;
         const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn, pCutTouch, pCutSplit,
-                         pCutMerge, pCutHit, pCutAuto, pWaveTouch};
-        for (int b = 0; b < 14; ++b)
+                         pCutMerge, pCutHit, pCutAuto, pWaveTouch, pCutUndo, pResample};
+        for (int b = 0; b < 16; ++b)
             if (m >> b & 1u) {
                 set(P[b], 0.0f);
                 notify(P[b]);
@@ -1589,13 +1820,122 @@ public:
         std::string dir = freePath(kgDir() + "/Exports/" + safeName(std::string(B.b.name) + " SLICES"), "");
         if (!makeDirs(dir)) { message("CANNOT WRITE ON THE DRIVE"); return; }
         int n = 0;
+        XpmPad pads[128];                      // and an MPC drum program of them: each slice on the pad K-GLITCH plays
+        int notes[128];                        // it from (B01 ... C16), the pads' notes K-GLITCH's (A01 = 37): the .mid of
+        for (int p = 0; p < 128; ++p) notes[p] = (NOTE_PAD + p) & 127;   // EXPORT MIDI plays it as it plays K-GLITCH
         for (uint32_t k = 0; k < v.nslices && k < 32u; ++k) {
             char nm[48];
-            std::snprintf(nm, sizeof nm, "%s %c%02u.wav", B.b.name, k < 16u ? 'B' : 'C', (unsigned)(k % 16u + 1u));
+            std::snprintf(nm, sizeof nm, "%s %c%02u", B.b.name, k < 16u ? 'B' : 'C', (unsigned)(k % 16u + 1u));
             uint32_t a = std::min(v.slice[k], v.len), z = std::min(v.slice[k + 1u], v.len);
-            if (z > a && writeWav16(dir + "/" + safeName(nm), B.pcm.data() + a, z - a, v.rate)) ++n;
+            std::string stem = safeName(nm);
+            if (z > a && writeWav16(dir + "/" + stem + ".wav", B.pcm.data() + a, z - a, v.rate)) {
+                ++n;
+                XpmPad& P = pads[(NOTE_SLICE_A - NOTE_PAD) + k];
+                P.sample = stem;
+                P.frames = z - a;
+                P.muteGroup = 1;               // (one slice at a time, as the loop plays: each cuts the one before)
+            }
         }
-        message(std::to_string(n) + " SLICES IN K-GLITCH/EXPORTS");
+        bool prg = n > 0 && writeXpm(dir + "/" + safeName(B.b.name) + ".xpm", B.b.name, pads, notes);
+        message(std::to_string(n) + (prg ? " SLICES + .XPM IN EXPORTS" : " SLICES IN K-GLITCH/EXPORTS"));
+    }
+    // RESAMPLE: what K-GLITCH plays (its output, after MASTER; not HEAR's file), a 24-bit stereo .wav in
+    // K-GLITCH/Exports/Resample, at most 10 minutes; ended, the SAMPLE page opens its folder on it (LOAD: a new break).
+    static constexpr uint32_t kRecMax = 44100u * 600u;
+    void recBlock(const float* L, const float* R, int n)  // (audio thread)
+    {
+        if (recRing_.empty()) return;
+        uint32_t w = recW_.load(std::memory_order_relaxed), r = recR_.load(std::memory_order_acquire);
+        uint32_t k = (uint32_t)n, room = kRecRing - (w - r);
+        if (k > room) {
+            k = room;
+            recLost_.store(true);
+        }
+        for (uint32_t i = 0; i < k; ++i) {
+            size_t at = (size_t)((w + i) & (kRecRing - 1u)) * 2u;
+            recRing_[at] = L[i];
+            recRing_[at + 1u] = R[i];
+        }
+        recW_.store(w + k, std::memory_order_release);
+        if (recFrames_.fetch_add(k) + k >= kRecMax) recState_.store(2);
+    }
+    static void wavHeader24(std::FILE* f, uint32_t frames, uint32_t rate)
+    {
+        uint32_t data = frames * 6u;
+        uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0};
+        auto put = [&](int at, uint32_t v, int nb) { for (int i = 0; i < nb; ++i) h[at + i] = (uint8_t)(v >> (8 * i)); };
+        put(4, 36u + data, 4);
+        put(24, rate, 4);
+        put(28, rate * 6u, 4);
+        put(32, 6u, 2);
+        put(34, 24u, 2);
+        std::memcpy(h + 36, "data", 4);
+        put(40, data, 4);
+        std::fwrite(h, 1, sizeof h, f);
+    }
+    void recPump()                             // (worker thread)
+    {
+        int st = recState_.load();
+        if (st == 0) return;
+        if (!recF_) {
+            std::string dir = kgDir() + "/Exports/Resample";
+            char nm[48];
+            std::snprintf(nm, sizeof nm, "RESAMPLE %d BPM", (int)std::lround(lastBpm_.load()));
+            recPath_ = freePath(dir + "/" + safeName(nm), ".wav");
+            recF_ = makeDirs(dir) ? std::fopen(recPath_.c_str(), "wb") : nullptr;
+            if (!recF_) {
+                recR_.store(recW_.load());
+                recState_.store(0);
+                message("CANNOT WRITE ON THE DRIVE");
+                return;
+            }
+            wavHeader24(recF_, 0u, 44100u);
+            recOut_ = 0u;
+            recLost_.store(false);
+            message("RESAMPLING...");
+        }
+        uint32_t r = recR_.load(std::memory_order_relaxed), w = recW_.load(std::memory_order_acquire);
+        std::vector<uint8_t> buf;
+        buf.reserve((size_t)std::min<uint32_t>(w - r, 8192u) * 6u);
+        while (r != w) {
+            uint32_t k = std::min<uint32_t>(w - r, 8192u);
+            buf.clear();
+            for (uint32_t i = 0; i < k; ++i) {
+                size_t at = (size_t)((r + i) & (kRecRing - 1u)) * 2u;
+                for (int c = 0; c < 2; ++c) {
+                    float x = recRing_[at + (size_t)c];
+                    x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
+                    int32_t v = (int32_t)std::lround((double)x * 8388607.0);
+                    buf.push_back((uint8_t)v);
+                    buf.push_back((uint8_t)(v >> 8));
+                    buf.push_back((uint8_t)(v >> 16));
+                }
+            }
+            std::fwrite(buf.data(), 1, buf.size(), recF_);
+            r += k;
+            recOut_ += k;
+            recR_.store(r, std::memory_order_release);
+        }
+        if (st != 2) return;
+        std::fseek(recF_, 0, SEEK_SET);           // ended: the sizes in the header, the file closed
+        wavHeader24(recF_, recOut_, 44100u);
+        bool ok = std::fclose(recF_) == 0;
+        recF_ = nullptr;
+        char t[64];
+        std::snprintf(t, sizeof t, "%s%.1f S IN EXPORTS/RESAMPLE", recLost_.load() ? "GAPS! " : "", (double)recOut_ / 44100.0);
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            recLast_ = ok ? t : "CANNOT WRITE ON THE DRIVE";
+        }
+        if (ok && recOut_ > 0u) {
+            listDir(recPath_.substr(0, recPath_.find_last_of('/')), recPath_);   // (on the SAMPLE page: LOAD)
+            char m[48];
+            std::snprintf(m, sizeof m, "RESAMPLED %.1f S: LOAD IT", (double)recOut_ / 44100.0);
+            message(m);
+        } else
+            message(ok ? "RESAMPLE: NOTHING RECORDED" : "CANNOT WRITE ON THE DRIVE");
+        recDone_.fetch_add(1);
+        recState_.store(0);
     }
     void work()
     {
@@ -1643,10 +1983,15 @@ public:
             } else if (c == BR_EXPSL) {
                 exportSlices();
             }
+            recPump();
             int s = brSel_.load(), gn = brGen_.load();   // AUTO HEAR: a file selected is heard (not a folder just opened)
             if (gn == seenGen && s != seen && getBool(pBrAuto) && selected(e) && !e.dir) hear(e.path);
             seen = s;
             seenGen = gn;
+        }
+        if (recF_) {                           // (the plugin closed while recording: the take kept, whole)
+            recState_.store(2);
+            recPump();
         }
     }
 
@@ -1849,18 +2194,20 @@ public:
         return at;
     }
     // cut k (0: the first slice's start .. n: the last one's end) to at, between its neighbours
-    void moveCut(int k, uint32_t at, bool snap = true)
+    void moveCut(int k, uint32_t at, bool snap = true, int key = -2)
     {
-        brk_break_t* m = manual();
-        if (!m) return;
+        const brk_break_t* c = curCutP();
+        if (!c) return;
         const Break& B = breaks_[(size_t)curBreak_];
-        int n = (int)m->nslices;
+        int n = (int)c->nslices;
         if (k < 0 || k > n) return;
-        uint32_t lo = k > 0 ? m->slice[k - 1] + kMinSlice : 0u, hi = k < n ? (m->slice[k + 1] > kMinSlice ? m->slice[k + 1] - kMinSlice : 0u) : m->len;
+        uint32_t lo = k > 0 ? c->slice[k - 1] + kMinSlice : 0u, hi = k < n ? (c->slice[k + 1] > kMinSlice ? c->slice[k + 1] - kMinSlice : 0u) : c->len;
         if (hi < lo) return;
         if (snap) at = zeroSnap(B, at);
         at = std::max(lo, std::min(hi, at));
-        if (m->slice[k] == at) return;
+        if (c->slice[k] == at) return;
+        cutSnap(key == -2 ? 1000 + k : key);     // (a run of moves of one marker: one step back)
+        brk_break_t* m = manual();
         m->slice[k] = at;
         cutRoles(B.b, *m);
         cutEdited();
@@ -1965,7 +2312,8 @@ public:
             syncCutKnobs();
             return true;
         }
-        struct { int p, cmd, bit; } B[] = {{pCutSplit, 1, 9}, {pCutMerge, 2, 10}, {pCutHit, 3, 11}, {pCutAuto, 4, 12}};
+        struct { int p, cmd, bit; } B[] = {{pCutSplit, 1, 9}, {pCutMerge, 2, 10}, {pCutHit, 3, 11}, {pCutAuto, 4, 12},
+                                           {pCutUndo, 5, 14}};
         for (auto& b : B)
             if (index == b.p) {
                 if (!press) return true;
@@ -1982,7 +2330,12 @@ public:
         if (curBreak_ < 0) return;
         Break& B = breaks_[(size_t)curBreak_];
         int e = editIdx();
+        if (c == 5) {
+            cutUndo();
+            return;
+        }
         if (c == 4) {
+            if (B.hasMan || curCut_ != (CM_TRANS << 8)) cutSnap(-1);
             B.hasMan = false;
             set(pChopMode, (float)CM_TRANS);
             set(pChops, 0.0f);
@@ -1996,6 +2349,7 @@ public:
         if (!cur || e < 0 || e >= (int)cur->nslices) return;
         if (c == 1) {
             if (cur->nslices >= BRK_MAX_SLICES || cur->slice[e + 1] - cur->slice[e] < 2u * kMinSlice) return;
+            cutSnap(-1);
             brk_break_t* m = manual();
             uint32_t a = m->slice[e], z = m->slice[e + 1], at = 0u;
             float best = -1.0f;
@@ -2010,6 +2364,7 @@ public:
             edView_ = false;
         } else if (c == 2) {
             if (cur->nslices <= 1u) return;
+            cutSnap(-1);
             brk_break_t* m = manual();
             int k = e + 1 < (int)m->nslices ? e + 1 : e;   // (the cut taken out)
             for (int i = k; i < (int)m->nslices; ++i) m->slice[i] = m->slice[i + 1];
@@ -2026,10 +2381,81 @@ public:
                     uint32_t d = h.at > a ? h.at - a : a - h.at;
                     if (d < bd) { bd = d; best = h.at; }
                 }
-            if (bd != 0xFFFFFFFFu) moveCut(e, best, false);
+            if (bd != 0xFFFFFFFFu) moveCut(e, best, false, -1);
             edFocus_ = 0;
             syncCutKnobs();
         }
+    }
+    // UNDO: the chop editor's steps back, the loop's cut as it was before each (a move, a split, a merge, a snap, AUTO
+    // CHOP); a run of moves of the same marker is one step (until it rests for a second or another marker moves). The
+    // steps are the loop's being edited: another loop picked, a project loaded, they are let go.
+    struct CutSnap
+    {
+        brk_break_t man;
+        int cut, edit;
+        bool hasMan;
+    };
+    static constexpr int kCutUndo = 32;
+    void cutSnap(int key)
+    {
+        if (curBreak_ < 0) return;
+        if (cutHistBrk_ != curBreak_) {
+            cutHistN_ = 0;
+            cutHistBrk_ = curBreak_;
+            cutHistKey_ = -1;
+        }
+        uint32_t now = clock_.load();
+        bool same = key >= 0 && key == cutHistKey_ && now - cutHistAt_ < 44100u && cutHistN_ > 0;
+        cutHistKey_ = key;
+        cutHistAt_ = now;
+        if (same) return;
+        if (cutHistN_ == kCutUndo) {             // (full: the oldest step let go)
+            for (int i = 1; i < kCutUndo; ++i) cutHist_[i - 1] = cutHist_[i];
+            --cutHistN_;
+        }
+        const Break& B = breaks_[(size_t)curBreak_];
+        CutSnap& s = cutHist_[cutHistN_++];
+        s.man = B.man;
+        s.hasMan = B.hasMan;
+        s.cut = curCut_;
+        s.edit = getInt(pEdit);
+        cutUndoN_.store(cutHistN_);
+    }
+    void cutUndo()
+    {
+        if (curBreak_ < 0 || cutHistBrk_ != curBreak_ || cutHistN_ <= 0) {
+            cutHistN_ = 0;
+            cutUndoN_.store(0);
+            return;
+        }
+        const CutSnap s = cutHist_[--cutHistN_];
+        cutUndoN_.store(cutHistN_);
+        cutHistKey_ = -1;
+        Break& B = breaks_[(size_t)curBreak_];
+        B.man = s.man;
+        B.hasMan = s.hasMan;
+        curCut_ = s.cut;
+        showCut_.store(curCut_);
+        const brk_break_t* v = &cutOf(B, curCut_);
+        if (playing_) brk_swap_break(v);
+        else brk_set_break(v);
+        set(pChopMode, (float)(s.cut >> 8));
+        set(pChops, (float)(s.cut & 0xFF));
+        notify(pChopMode);
+        notify(pChops);
+        if (s.edit != getInt(pEdit) && s.edit <= (int)v->nslices) {
+            set(pEdit, (float)s.edit);
+            notify(pEdit);
+        }
+        cutEdited();
+        edView_ = false;
+    }
+    void cutHistClear()
+    {
+        cutHistN_ = 0;
+        cutHistBrk_ = -1;
+        cutHistKey_ = -1;
+        cutUndoN_.store(0);
     }
     // a project's cut for one of the player's places, kept until that place plays (the worker leaves a place playing alone)
     struct ManPend
@@ -2079,6 +2505,16 @@ public:
             int at = index == pCutStart ? edS_.load() : edE_.load(), r = std::max(1, edRate_.load());
             if (at < 0) out = "--";
             else { std::snprintf(t, sizeof t, "%.3f s", (double)at / r); out = t; }
+            return true;
+        }
+        if (index == pRecInfo) {                  // RESAMPLE: the take's length while it runs, else the last one's
+            if (recState_.load()) {
+                std::snprintf(t, sizeof t, "REC  %.1f S", (double)recFrames_.load() / 44100.0);
+                out = t;
+            } else {
+                std::lock_guard<std::mutex> g(mx_);
+                out = recLast_.empty() ? std::string("PRESS RESAMPLE TO RECORD") : recLast_;
+            }
             return true;
         }
         if (index == pCutInfo) {                  // the slice, its length, the cut's slices and how it was made
@@ -2440,6 +2876,7 @@ public:
     void applyStaged()                            // (audio thread)
     {
         Staged& S = staged_;
+        cutHistClear();                           // (another project: the chop editor's steps let go)
         if (S.lane) {
             std::memcpy(undo_, S.undo, sizeof undo_);
             undoOk_ = S.undoOk;
@@ -2574,6 +3011,7 @@ public:
             }
         }
         if (want >= 0 && (want != curBreak_ || cut != curCut_ || recut)) {
+            if (want != curBreak_) cutHistClear();
             const brk_break_t* v = &cutOf(breaks_[(size_t)want], cut);
             edView_ = false;                      // (the chop editor's view fitted again)
             if (curBreak_ < 0 || !playing_) brk_set_break(v);
@@ -2919,6 +3357,8 @@ public:
             notify(pCutStart);
             notify(pCutEnd);
         }
+        show(kShown - 4, pRecInfo, recState_.load() ? (int)(recFrames_.load() / 4410u % 989u) + 1 :
+                                   990 + recDone_.load() % 9, 999);
         show(kShown - 5, pCutInfo, (int)((uint32_t)(cutGen_.load() * 7 + (has ? ed : 40) * 13 + (curCut_ >> 8) * 3 + v.nslices) % 998u) + 1, 999);
     }
     void showDisplay(const brk_status_t& st)
@@ -3160,6 +3600,7 @@ public:
             renderBlock(outL + done, outR + done, (uint32_t)m, ka, nk, pa, who, np, master, sp16);
             done += m;
         }
+        if (recState_.load(std::memory_order_acquire) == 1) recBlock(outL, outR, n);   // RESAMPLE (not HEAR's file)
         int pv = pvState_.load();              // HEAR on the SAMPLE page: the file as it is, over the rest
         if (pv == 2) {
             pvState_.store(0);
@@ -3402,10 +3843,24 @@ private:
     double pvPos_ = 0.0;
     bool pvOn_ = false;
     uint32_t momentary_ = 0u;
+    // RESAMPLE: the audio thread writes the output into a ring, the worker empties it into a .wav every 10 ms
+    static constexpr uint32_t kRecRing = 1u << 18;    // frames (5.9 s at 44.1 kHz)
+    std::vector<float> recRing_;
+    std::atomic<uint32_t> recW_{0u}, recR_{0u}, recFrames_{0u};
+    std::atomic<int> recState_{0};               // 0 off, 1 recording, 2 ending (the worker closes the file, then 0)
+    std::atomic<bool> recLost_{false};
+    std::atomic<int> recDone_{0};
+    std::FILE* recF_ = nullptr;                  // (the worker's)
+    std::string recPath_, recLast_;              // (recLast_: under mx_)
+    uint32_t recOut_ = 0u;
     bool notifySel_ = false, gate_ = false;
     float vel_ = 1.0f;
     std::vector<kick_t> kickPresets_;
     std::vector<int16_t> dub_, rumble_, ovlLine_;
+    CutSnap cutHist_[kCutUndo];
+    int cutHistN_ = 0, cutHistBrk_ = -1, cutHistKey_ = -1;
+    uint32_t cutHistAt_ = 0u;
+    std::atomic<int> cutUndoN_{0};
     int curBreak_ = -1, sound_ = 0, kickPreSeen_ = 0, percPreSeen_[3] = {0, 0, 0}, fxTypeSeen_[BRK_FX_SLOTS] = {},
         fxxType_[BRK_FX_SLOTS] = {-1, -1, -1, -1}, lastHeld_ = -1;
     int32_t recStep_ = -1;
