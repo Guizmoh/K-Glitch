@@ -270,6 +270,11 @@ def slot_component(kind, accent="", h=SLOT_H, text=None):
     ky = (h - 84) // 2
     slot_img = "kg_slot%s%s.png" % ("_e" if h != 107 else "", "_" + accent if accent else "")
     tap = [action("Mouse Down", "Q-Link", "Data")]
+    if kind in ("toggle", "button", "step"):
+        # (a touch on the slot is the slot's, never a button's inside it: the MPC flips the value itself, at once;
+        # ENTER too. The switch is pictures, on or off as the value is)
+        tap = [action("Mouse Down", "Toggle Switch", "Data"), action("Mouse Down", "Q-Link", "Data"),
+               action("Enter Pressed", "Toggle Switch", "Data")]
     ov = {"knob": "kg knob overlay", "bi": "kg knob overlay bi", "menu": "kg menu overlay"}.get(kind)
     if ov:
         tap += [action("Double Click", "Show Overlay", "Data", ov), action("Enter Pressed", "Show Overlay", "Data", ov)]
@@ -288,19 +293,15 @@ def slot_component(kind, accent="", h=SLOT_H, text=None):
         ch += [name, value]
     elif kind == "toggle":
         ch.append(entry("panel", "Image", image(slot_img), "0 0 %d %d" % (SLOT_W, SLOT_H)))
-        ch.append(entry("switch", "Button", o(("version", 2), ("onImage", "kg_toggle_on.png"), ("offImage", "kg_toggle_off.png"),
-                                              ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
-                                              ("gestureBehaviour", "Instant")), "10 %d 84 84" % ky, focus="No"))
+        ch.append(entry("off", "Image", image("kg_toggle_off.png"), "10 %d 84 84" % ky, inval=["IndexedEnabling/0/2/Data"]))
+        ch.append(entry("on", "Image", image("kg_toggle_on.png"), "10 %d 84 84" % ky, inval=["IndexedEnabling/1/2/Data"]))
         ch += [name, value]
     elif kind == "button":                  # (its words in its picture: one definition a button)
         img = stamp("kg_btn_off.png", text or "", 18, LIGHT)
-        ch.append(entry("button", "Button", o(("version", 2), ("onImage", img), ("offImage", img),
-                                              ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
-                                              ("gestureBehaviour", "Instant")), "14 %d 250 58" % ((h - 58) // 2), focus="No"))
+        ch.append(entry("button", "Image", image(img), "14 %d 250 58" % ((h - 58) // 2)))
     elif kind == "step":
-        ch.append(entry("pad", "Button", o(("version", 2), ("onImage", "kg_step_on.png"), ("offImage", "kg_step_off.png"),
-                                           ("buttonId", 1), ("numButtonsInGroup", 1), ("handleName", "Data"),
-                                           ("gestureBehaviour", "Instant")), "4 4 270 99", focus="No"))
+        ch.append(entry("off", "Image", image("kg_step_off.png"), "4 4 270 99", inval=["IndexedEnabling/0/2/Data"]))
+        ch.append(entry("on", "Image", image("kg_step_on.png"), "4 4 270 99", inval=["IndexedEnabling/1/2/Data"]))
         ch.append(entry("name", "Label", label("Name", style(24, TEXT, "horizontallyCentred verticallyCentred", "Bold")),
                         "4 4 270 99"))
     ch.append(entry("focus", "Focus", FOCUS, "0 0 %d %d" % (SLOT_W, SLOT_H), when="WhenFocussed"))

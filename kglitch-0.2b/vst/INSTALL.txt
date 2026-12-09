@@ -26,6 +26,7 @@ L'ÉCRAN
     F4 BREAK  PLAY, GEN, PERFORM, USER                    le break, son générateur, les pads A, vos sons
   En bas de chaque page : la loop, le pas et la slice joués.
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
+  Interrupteurs (ORDER ON, DRUM SEQ, VELOCITY...) et boutons (EXPORT, RANDOM, UNDO...) : une touche suffit.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
 
 CHOPPER UNE LOOP (F1 CHOP)
@@ -167,7 +168,8 @@ INSTALL
 PADS: bank A 1-11 performance pads, 12-15 kick snare hat clap, 16 KILL; B slices 1-16; C slices 17-32 (velocity
 sensitive); D01 the loop while held (LOOP PLAY D01 GATE); E the 16 GLITCH effects (held). Screen: four menus, the same
 F key again its next page: F1 CHOP (LOOP, EDIT, SAMPLE, ORDER, PADS, SETUP), F2 SEQ (SEQ, GLITCH, FX, DUB), F3 SOUND
-(KICK, DRUMS, MIX), F4 BREAK (PLAY, GEN, PERFORM, USER); the Q-Links follow the page shown.
+(KICK, DRUMS, MIX), F4 BREAK (PLAY, GEN, PERFORM, USER); the Q-Links follow the page shown. Switches and buttons
+(ORDER ON, DRUM SEQ, EXPORT, RANDOM, UNDO...) act at a single touch.
 F1 CHOP: LOOP shows tempo, bars, slices, the pad held, the step and the slice playing with its pad, a cell per slice
 named as its pad (B01-C16), the wave coloured as the FM-1's RGB strip (lows red, mids green, highs blue; the slice
 playing white, the one edited amber) with its playhead. Hold a slice's pad (or touch it on the wave): the editor
