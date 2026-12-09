@@ -19,9 +19,12 @@ LES PADS (n'importe quel canal MIDI de la piste)
   Les pads B et C suivent la vélocité (VELOCITY, dans F1 CHOP > SETUP).
 
 L'ÉCRAN
-  Touches F1 à F8 : CHOP, MAIN, GLITCH, BREAK, FX, KICK, DRUMS, SEQ.
-  Rappuyer sur la même touche F : la sous-page suivante (ex. CHOP : LOOP, EDIT, SAMPLE, SETUP, ORD 1-16, ORD 17-32,
-  STEP FX, FX BANK B, FX BANK C, MAP). En bas de chaque page : la loop, le pas et la slice joués.
+  Quatre menus, rappuyer sur la même touche F : la page suivante.
+    F1 CHOP   LOOP, EDIT, SAMPLE, ORDER, PADS, SETUP      la loop, sa découpe, ses slices
+    F2 SEQ    SEQ, GLITCH, FX, DUB                        le séquenceur, les glitch et les effets
+    F3 SOUND  KICK, DRUMS, MIX                            le kick, les drums, le mixage
+    F4 BREAK  PLAY, GEN, PERFORM, USER                    le break, son générateur, les pads A, vos sons
+  En bas de chaque page : la loop, le pas et la slice joués.
   Les 16 Q-Links suivent la page affichée. Double tap sur un potard : réglage fin ou liste des choix.
   GLITCH REC + enregistrement MPC : le glitch tenu s'écrit dans la lane de 16 pas.
 
@@ -51,9 +54,11 @@ CHOPPER UNE LOOP (F1 CHOP)
       Q4 ZERO SNAP (chaque coupe posée sur un passage à zéro : pas de clic).
     Dès qu'une coupe est touchée, CHOP MODE passe sur MANUAL. Vos coupes sont sauvées avec le projet, pour
     chaque loop. La loop jouée telle quelle (pas "--") reste fidèle : chaque slice part à sa place exacte.
-  L'ORDRE (ORD 1-16, ORD 17-32) : les 32 pas de la boucle, chacun dit quelle slice jouer :
+  ORDER : les 32 pas de la boucle en deux rangées de cases, chacune dit quelle slice jouer (touchez une case :
+    la liste ; les Q-Links tournent les pas 1 à 16) :
     --  la slice d'origine de ce pas,   REST  un silence,   1 à 32  cette slice,   1 REV à 32 REV  à l'envers.
-    ORDER ON : l'ordre joue (OFF : la loop telle quelle, l'ordre gardé). La case du pas joué s'allume.
+    ORDER ON : l'ordre joue (OFF : la loop telle quelle, l'ordre gardé). La case du pas joué s'allume ;
+    couleur des cases : orange une slice de la banque B, cyan de la C, violet à l'envers.
     ORD RANDOM : un ordre au hasard. ORD UNDO : revenir en arrière. ORD CLEAR : tout à "--".
   ÉDITER UNE SLICE (comme les touches blanches de la FM-1) : TENEZ SON PAD (banques B et C), ou touchez-la
     sur la forme d'onde ou sa case. L'éditeur, sous la forme d'onde, passe sur cette slice et ses réglages sont
@@ -67,7 +72,7 @@ CHOPPER UNE LOOP (F1 CHOP)
         PAD DECAY (chaque répétition qui s'éteint) ;
       < > : la slice d'avant, d'après ; HEAR : l'écouter ; COPY TO ALL : ses réglages sur toutes les slices ;
       RESET : la remettre à zéro ; X : fermer.
-    BREAK > GEN, KEY LENGTH / PITCH / MODE / DECAY : règlent le pad de toutes les slices d'un coup.
+    F4 BREAK > GEN, KEY LENGTH / PITCH / MODE / DECAY : règlent le pad de toutes les slices d'un coup.
     Les réglages de chaque slice sont sauvés avec le projet.
   JOUER EN DIRECT : les pads des banques B et C jouent les slices 1-16 et 17-32 par-dessus la boucle.
     Un pad au-delà du nombre de slices (ex. pad 12 avec SLICES 8) ne joue rien.
@@ -76,12 +81,23 @@ CHOPPER UNE LOOP (F1 CHOP)
     MPC REC   pendant l'enregistrement de la MPC (REC / OVERDUB), chaque pad frappé s'écrit au pas en cours ;
     ALWAYS    dès que la MPC joue, chaque pad frappé s'écrit.
     Une prise entière s'annule avec ORD UNDO. Le pas visé est le plus proche du moment où vous frappez.
-  UN EFFET PAR PAD : FX BANK B et FX BANK C (les potards sont rangés comme les pads)
+  UN EFFET PAR PAD : PADS, les banques B et C dessinées comme les pads de la MPC (touchez un pad : la liste ;
+    les Q-Links tournent la banque B, rangés comme les pads)
     Chaque slice a son effet, joué chaque fois qu'elle sonne (dans l'ordre, en direct ou dans la loop) :
     OFF, LP SOFT, LP DARK, HP SOFT, HP THIN, CRUNCH, CRUSH, DRIVE, DRIVE +, RING LOW, RING HIGH, ECHO, ECHO +,
-    VERB, VERB +, QUIET, GHOST (CUSTOM : réglée dans l'éditeur de slice). La case du pad joué s'allume.
-  UN EFFET PAR PAS : STEP FX, le glitch joué à chacun des 16 pas (les mêmes que GLITCH > STEPS).
-  MAP : le plan des pads.
+    VERB, VERB +, QUIET, GHOST (CUSTOM : réglée dans l'éditeur de slice). Le pad joué s'allume en blanc,
+    le pad tenu en cyan ; un pad qui a un effet porte une bande de couleur.
+
+LE SÉQUENCEUR (F2 SEQ)
+  SEQ : tout le séquenceur sur une grille de 16 pas, comme une boîte à rythmes. La colonne du pas joué s'allume.
+    KICK, SNARE, HAT, CLAP : touchez une case pour allumer ou éteindre le pas (DRUM SEQ : les drums jouent).
+    GLITCH : le glitch de chaque pas (touchez : la liste ; les 16 Q-Links tournent les 16 pas). Orange la banque
+      CHOP, rouge DESTROY, cyan BEAT. COND : quand il joue (1:2 = une fois sur deux, FIRST, PREV ...). CHANCE :
+      sa probabilité. CLEAR GLITCH, UNDO, RANDOM GLITCH ; GLITCH LANE, GLITCH REC (le glitch tenu s'écrit), GLITCH BANK.
+  GLITCH : le glitch en direct (banque, quantité, densité) et la banque E des pads.
+  FX : la chaîne d'effets en rack, les 4 slots côte à côte : en haut le TYPE de chaque slot (touchez : la liste ;
+    Q13-16), ON et MIX, ce que font ses potards ; dessous A, B, C de chaque slot.
+  DUB : l'écho et le filtre des pads DUB et FILTER, DJ FILTER, FX WET.
 
 ENREGISTRER LE CHOP DANS LE SÉQUENCEUR DE LA MPC (F1 CHOP > SETUP, LOOP PLAY)
   WITH MPC   la loop (et son ordre) joue dès que la MPC joue : c'est la loop qui fait le morceau.
@@ -99,7 +115,7 @@ ENREGISTRER LE CHOP DANS LE SÉQUENCEUR DE LA MPC (F1 CHOP > SETUP, LOOP PLAY)
   EXPORT SLICES : chaque slice en .wav (B01, B02 ...) dans K-GLITCH/Exports/<loop> SLICES, à charger dans un
     programme drum de la MPC si vous voulez.
   Exemple : charger sa loop (USER BREAK), SLICES 16, CHOP REC sur MPC REC, lancer l'enregistrement de la MPC
-  et jouer les pads B ; écouter ; FX BANK B : GHOST sur les slices de charleston, ECHO + sur la dernière caisse.
+  et jouer les pads B ; écouter ; F1 > PADS : GHOST sur les slices de charleston, ECHO + sur la dernière caisse.
 
 VOS PROPRES SONS (fichiers .wav)
   F1 CHOP > SAMPLE : un navigateur dans le plugin. En haut, les supports (K-GLITCH, le support du plugin, chaque
@@ -115,7 +131,7 @@ VOS PROPRES SONS (fichiers .wav)
     K-GLITCH/Samples/   vos sons pour la snare, le hat et le clap (4 s au plus chacun)
   (Ou dans le dossier du plugin : Content/User Breaks et Content/User Samples. Mais ce dossier est remplacé
   à chaque mise à jour du plugin ; K-GLITCH/ à la racine, lui, est gardé.)
-  F2 MAIN, rappuyer deux fois : la page USER (ou F1 CHOP > SETUP pour USER BREAK).
+  F4 BREAK > USER (ou F1 CHOP > SETUP pour USER BREAK).
     USER BREAK : votre break à la place de celui de la banque (OFF : retour à la banque).
       Une boucle propre de 1, 2 ou 4 mesures. Mettez le tempo dans le nom, par exemple "AMEN 172.wav" :
       la loop est alors calée exactement sur ce tempo. Sans nombre, le tempo est déduit de la durée
@@ -139,8 +155,9 @@ INSTALL
 3. New Plugin track > OMNIPOTARD > K-GLITCH. Press play: the break follows the MPC's tempo and bars.
 
 PADS: bank A 1-11 performance pads, 12-15 kick snare hat clap, 16 KILL; B slices 1-16; C slices 17-32 (velocity
-sensitive); D01 the loop while held (LOOP PLAY D01 GATE); E the 16 GLITCH effects (held). Screen: F1-F8 CHOP, MAIN,
-GLITCH, BREAK, FX, KICK, DRUMS, SEQ; the same F key again the next sub-page; the Q-Links follow the page shown.
+sensitive); D01 the loop while held (LOOP PLAY D01 GATE); E the 16 GLITCH effects (held). Screen: four menus, the same
+F key again its next page: F1 CHOP (LOOP, EDIT, SAMPLE, ORDER, PADS, SETUP), F2 SEQ (SEQ, GLITCH, FX, DUB), F3 SOUND
+(KICK, DRUMS, MIX), F4 BREAK (PLAY, GEN, PERFORM, USER); the Q-Links follow the page shown.
 F1 CHOP: LOOP shows tempo, bars, slices, the pad held, the step and the slice playing with its pad, a cell per slice
 named as its pad (B01-C16), the wave coloured as the FM-1's RGB strip (lows red, mids green, highs blue; the slice
 playing white, the one edited amber) with its playhead. Hold a slice's pad (or touch it on the wave): the editor
@@ -167,7 +184,9 @@ LOOP PLAY: WITH MPC (the loop plays whenever the MPC plays), PADS ONLY (it never
 GATE (the loop, in time, while D01 is held: one long note in the sequence); VELOCITY; EXPORT MIDI (the chop as it
 plays, one note a slice, at the MPC's tempo, into K-GLITCH/Exports: load the .mid in the MPC as a sequence; a VST
 cannot write into the MPC's sequence itself, the MPC drops a plugin's MIDI out); EXPORT SLICES (each slice a .wav).
-ORD 1-32: the slice each step plays (-- its own, REST, 1-32, 1-32 REV). FX BANK B / C: an effect for each pad's
-slice. STEP FX: the glitch on each of 16 steps. One K-GLITCH at a time.
+ORDER: the 32 steps as cells, the slice each plays (-- its own, REST, 1-32, 1-32 REV; a touch: the list). PADS:
+banks B and C drawn as the MPC's pads, each slice's effect (a touch: the list). F2 SEQ > SEQ: the sequencer as a grid
+of 16 steps (a touch sets a step): kick, snare, hat, clap, the glitch lane (the 16 Q-Links its 16 steps), each glitch
+step's condition and chance; the step playing lit. FX: the chain of 4 slots as a rack. One K-GLITCH at a time.
 
 Licence MPL-2.0 (K-GLITCH), MIT (the MPC Plugin SDK framework). https://github.com/Guizmoh/K-Glitch
