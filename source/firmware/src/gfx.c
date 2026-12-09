@@ -3,32 +3,47 @@
 /* Small-canvas renderer (no full framebuffer). Draw text/lines into
  * an off-screen strip, then blit it in one DMA transfer. Pixels are stored
  * byte-swapped (the panel takes RGB565 big-endian). */
+/* UI_SMALL: the screens' and the buttons' functions (panel.c, ui*.c, icons.c; never in the audio
+ * path) are compiled for size (clang minsize, as -Oz). 2.7: the drums' SOUND page and the favourites
+ * made the image overflow the flash (XIP); this gives it back with nothing taken out. */
+#ifndef UI_SMALL
+#if defined(__clang__)
+#define UI_SMALL __attribute__((minsize))
+#else
+#define UI_SMALL
+#endif
+#endif
 typedef struct {               /* proportional, see tools/gen_font.py */
     uint8_t h;
     uint8_t pad;               /* bitmap starts this many pixels left of the pen */
     uint8_t first, last;
+    uint8_t sh;                /* 1: the bitmaps are another font's, drawn at 2x (L = S at 2x, no copy) */
     const uint8_t *adv;        /* advance per glyph */
     const uint8_t *bw;         /* bitmap width per glyph (starts FONT_PAD left of the pen) */
     const uint16_t *off;       /* byte offset of each glyph */
     const uint8_t *data;
+    uint8_t bits;              /* SLOOP 2.6: 1 = 1 bit a pixel (a pixel font: glyph rows one after the other, high
+                                * bit first, each glyph from a whole byte); 0 = 2 pixels a byte, alpha 0..15 */
 } felucca_font_t;
 #include "felucca_font.h"
 
-#ifndef CV_MAX
 #define CV_MAX (240u * 124u)      /* the graph strip is 240 x 124 */
-#endif
 static uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
 static uint32_t cv_w, cv_h;
 static int32_t cv_oy;            /* y offset for graph drawing */
 
 #define RGB(r, g, b) ((uint16_t)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
-#define C_BLACK 0x0000u
-#define C_WHITE 0xFFFFu              /* accent only: what is being touched / where we are */
+static uint16_t pal_bg;                  /* SLOOP 2.7: the background, black unless a theme says (palette_set) */
+#define C_BLACK pal_bg                   /* the background (and dark text on a light tile) */
+static uint16_t pal_hi = 0xFFFFu;        /* the accent: white unless a theme says (palette_set) */
+#define C_WHITE pal_hi               /* accent only: what is being touched / where we are */
 /* The screen is five steps of one colour, darkest to brightest, plus white.
  * Palettes are picked in the HOME-hold menu (COLOR). */
 typedef struct {
     const char *name;
     uint16_t c[5];
+    uint16_t bg, hi;                         /* K-GLITCH: a background and an accent (0, 0: black and white, as SLOOP's) */
+    uint16_t trk[4];                         /* .. the tracks' colours (0: SLOOP's) */
 } palette_t;
 static const palette_t PALETTES[] = {
     {"GREEN", {RGB(0, 40, 12), RGB(0, 84, 30), RGB(16, 140, 54), RGB(56, 200, 92), RGB(120, 255, 146)}},
@@ -36,8 +51,16 @@ static const palette_t PALETTES[] = {
     {"CYAN", {RGB(0, 30, 50), RGB(0, 62, 96), RGB(16, 112, 160), RGB(56, 172, 222), RGB(140, 222, 255)}},
     {"RED", {RGB(52, 8, 8), RGB(100, 18, 14), RGB(170, 36, 26), RGB(226, 64, 48), RGB(255, 112, 92)}},
     {"MONO", {RGB(40, 40, 40), RGB(80, 80, 80), RGB(130, 130, 130), RGB(186, 186, 186), RGB(226, 226, 226)}},
-    {"DX", {RGB(16, 46, 46), RGB(26, 90, 92), RGB(40, 150, 152), RGB(56, 210, 212), RGB(66, 245, 245)}},   /* sloopDX: cyan */
+    /* K-GLITCH (the default): K-WASUB's "ribbon classic", as its FX pages: slate, cyan values, an orange accent */
+    {"RIBBON", {RGB(52, 66, 82), RGB(78, 94, 112), RGB(138, 150, 164), RGB(206, 214, 222), RGB(84, 200, 240)},
+     RGB(20, 27, 35), RGB(255, 136, 56), {RGB(84, 168, 255), RGB(72, 214, 140), RGB(255, 196, 48), RGB(255, 108, 64)}},
+    /* K-GLITCH 1.0: PAPER, the other look: a light sheet, black ink, hard square frames (pal_flat), one red; the same
+     * layout as RIBBON */
+    {"PAPER", {RGB(176, 168, 150), RGB(150, 142, 126), RGB(104, 98, 88), RGB(28, 26, 24), RGB(0, 84, 170)},
+     RGB(236, 229, 212), RGB(220, 40, 28), {RGB(0, 84, 170), RGB(0, 128, 72), RGB(190, 120, 0), RGB(200, 50, 30)}},
 };
+#define PAL_PAPER 6u
+#define PAL_RIBBON 5u
 #define NPALETTES (sizeof(PALETTES) / sizeof(PALETTES[0]))
 static uint16_t pal[5];
 #define C_LINE pal[0]                /* 1 rules, separators */
@@ -46,11 +69,141 @@ static uint16_t pal[5];
 #define C_AMB pal[3]                 /* 4 secondary text */
 #define C_HI pal[4]                  /* 5 values, curves */
 
-static void palette_set(uint32_t i)
+/* SLOOP 2.7: your own theme, made in the web editor (its Theme page): the five steps of the screen and the four
+ * tracks' colours, with a name. MENU > COLOR shows it after MONO (theme_on: panel.c lights_word bit 30; the
+ * palette number stays a built-in one, the one an older SLOOP shows). Kept in the settings object's side record
+ * (project.c, storage.c st_side): an older SLOOP never reads it, and forgets it when it saves its settings. */
+#define THEME_MAGIC 0x324D4854u                  /* "THM2" (2.7 beta 2: with the accent) */
+#define THEME_MAGIC1 0x314D4854u                 /* "THM1": the first beta's, 36 bytes (its CRC where hi is now),
+                                                  * taken with a white accent (black on a light background) */
+typedef struct {
+    uint32_t magic;
+    char name[8];                                /* ASCII, 0-padded (not terminated when 8 long) */
+    uint16_t c[5];                               /* the screen, faintest .. strongest (as a palette), RGB565 */
+    uint16_t trk[4];                             /* the tracks' colours (knobs, tiles, meters), RGB565 */
+    uint16_t bg;                                 /* the background, RGB565 (0 black: as before) */
+    uint16_t hi;                                 /* the accent (what is touched, the cursor, the play head) */
+    uint16_t rsv;                                /* 0 */
+    uint32_t crc;                                /* CRC-32 (storage.c st_crc32) of the 36 bytes before it */
+} theme_t;
+_Static_assert(sizeof(theme_t) == 40u, "theme layout (the editor's Theme page writes these bytes)");
+static theme_t theme;                            /* the theme there is (theme_valid: project.c theme_check passed) */
+static uint8_t theme_valid, theme_on;
+/* the tracks' colours: full, two thirds, one third (the built-in ones as they always were) */
+static const uint16_t TE_COL_DEF[4] = {RGB(40, 124, 255), RGB(30, 204, 112), RGB(255, 198, 24), RGB(255, 98, 26)};
+static const uint16_t TE_MID_DEF[4] = {RGB(26, 82, 170), RGB(20, 136, 76), RGB(170, 132, 16), RGB(170, 66, 18)};
+static const uint16_t TE_DIM_DEF[4] = {RGB(14, 40, 86), RGB(10, 66, 38), RGB(86, 66, 8), RGB(86, 32, 8)};
+static uint16_t TE_COL[4] = {RGB(40, 124, 255), RGB(30, 204, 112), RGB(255, 198, 24), RGB(255, 98, 26)};
+static uint16_t TE_MID[4] = {RGB(26, 82, 170), RGB(20, 136, 76), RGB(170, 132, 16), RGB(170, 66, 18)};
+static uint16_t TE_DIM[4] = {RGB(14, 40, 86), RGB(10, 66, 38), RGB(86, 66, 8), RGB(86, 32, 8)};
+static uint16_t rgb565_scale(uint32_t c, uint32_t num, uint32_t den)
+{
+    uint32_t r = ((c >> 11) & 31u) * num / den, g = ((c >> 5) & 63u) * num / den, b = (c & 31u) * num / den;
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+static uint32_t st_crc32(const void *p, uint32_t n);   /* storage.c (zlib CRC-32, as the editor's) */
+/* a channel of an RGB565 colour on 0..255 (as the editor reads it: x * 8, x * 4, x * 8) */
+static int32_t rgb565_ch(uint32_t c, uint32_t k)
+{
+    return k == 0u ? (int32_t)((c >> 11) & 31u) * 8 : k == 1u ? (int32_t)((c >> 5) & 63u) * 4 : (int32_t)(c & 31u) * 8;
+}
+/* one colour stands out from the background: one channel 96 or more apart */
+static int theme_apart(uint32_t c, uint32_t bg)
 {
     uint32_t k;
+    for (k = 0; k < 3u; k++) {
+        int32_t d = rgb565_ch(c, k) - rgb565_ch(bg, k);
+        if (d >= 96 || d <= -96)
+            return 1;
+    }
+    return 0;
+}
+/* a theme as the editor sends it and flash keeps it: its magic, its CRC, a name of printable ASCII, and the strongest
+ * step and the accent standing out from the background (a screen whose values or menu cursor cannot be seen would hide
+ * the way back to COLOR). A first-beta THM1 (36 bytes) is turned into a THM2 in *t */
+static int theme_check(theme_t *t)
+{
+    uint32_t k;
+    if (t->magic == THEME_MAGIC1) {
+        if (((uint32_t)t->hi | (uint32_t)t->rsv << 16) != st_crc32(t, 32u))
+            return 0;
+        t->hi = theme_apart(0xFFFFu, t->bg) ? 0xFFFFu : 0u;
+        t->rsv = 0;
+        t->magic = THEME_MAGIC;
+        t->crc = st_crc32(t, __builtin_offsetof(theme_t, crc));
+    }
+    if (t->magic != THEME_MAGIC || t->crc != st_crc32(t, __builtin_offsetof(theme_t, crc)))
+        return 0;
+    for (k = 0; k < sizeof t->name; k++)
+        if (t->name[k] && (t->name[k] < 0x20 || t->name[k] > 0x7E))
+            return 0;
+    return theme_apart(t->c[4], t->bg) && theme_apart(t->hi, t->bg);
+}
+/* colour c at a / n over the background (antialiased text and icons) */
+static uint16_t rgb565_over(uint32_t c, uint32_t a, uint32_t n)
+{
+    uint32_t b = pal_bg, r, g, bl;
+    r = (((b >> 11) & 31u) * (n - a) + ((c >> 11) & 31u) * a) / n;
+    g = (((b >> 5) & 63u) * (n - a) + ((c >> 5) & 63u) * a) / n;
+    bl = ((b & 31u) * (n - a) + (c & 31u) * a) / n;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
+static int theme_shown(void) { return theme_on && theme_valid; }
+/* (2.7) the greys of the TE-style pages (tiles, empty steps, labels, secondary text) are drawn for black: on a theme's
+ * background, each the same share of the way from it toward white (a dark one) or black (a light one). On black: as
+ * ever. te_gray() does it for any grey */
+static const uint16_t TE_G_DEF[4] = {RGB(26, 26, 30), RGB(54, 54, 60), RGB(118, 118, 126), RGB(196, 196, 204)};
+static uint16_t te_g[4] = {RGB(26, 26, 30), RGB(54, 54, 60), RGB(118, 118, 126), RGB(196, 196, 204)};
+#define TE_G1 te_g[0]                    /* tiles */
+#define TE_G2 te_g[1]                    /* empty steps, dial tracks */
+#define TE_G3 te_g[2]                    /* labels */
+#define TE_G4 te_g[3]                    /* secondary text */
+static uint16_t te_gray(uint32_t c)
+{
+    uint32_t bg = pal_bg, k, out = 0;
+    static const uint8_t SH[3] = {11, 5, 0}, MX[3] = {31, 63, 31};
+    int light;
+    if (!bg)
+        return (uint16_t)c;
+    light = ((bg >> 11) & 31u) * 2u * 299u + ((bg >> 5) & 63u) * 587u + (bg & 31u) * 2u * 114u > 31500u;
+    for (k = 0; k < 3u; k++) {
+        int32_t m = MX[k], b = (int32_t)((bg >> SH[k]) & (uint32_t)m), x = (int32_t)((c >> SH[k]) & (uint32_t)m);
+        out |= (uint32_t)(b + ((light ? 0 : m) - b) * x / m) << SH[k];
+    }
+    return (uint16_t)out;
+}
+
+/* K-GLITCH: the RIBBON palette also draws SLOOP's screens in the K-WASUB "ribbon classic" layout (tabs, cards, an orange
+ * rule; ui_draw.c, ui_studio.c); the other palettes and a user theme keep SLOOP's layout */
+static uint8_t pal_ribbon;
+static uint8_t pal_flat;                          /* PAPER: square cards, an ink frame */
+static uint16_t pal_card, pal_row;               /* a card's fill, a row's (between the background and the rules) */
+static uint16_t rgb565_mix(uint32_t a, uint32_t b, uint32_t t)   /* a .. b, t 0..256 */
+{
+    uint32_t r = ((a >> 11) * (256u - t) + (b >> 11) * t) >> 8, g = (((a >> 5) & 63u) * (256u - t) + ((b >> 5) & 63u) * t) >> 8,
+             bl = ((a & 31u) * (256u - t) + (b & 31u) * t) >> 8;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
+static void palette_set(uint32_t i)              /* built-in palette i, or the theme when it is chosen (2.7) */
+{
+    uint32_t k;
+    int cu = theme_shown();
     for (k = 0; k < 5u; k++)
-        pal[k] = PALETTES[i % NPALETTES].c[k];
+        pal[k] = cu ? theme.c[k] : PALETTES[i % NPALETTES].c[k];
+    pal_bg = cu ? theme.bg : PALETTES[i % NPALETTES].bg;
+    pal_hi = cu ? theme.hi : PALETTES[i % NPALETTES].hi ? PALETTES[i % NPALETTES].hi : 0xFFFFu;
+    for (k = 0; k < 4u; k++)
+        te_g[k] = te_gray(TE_G_DEF[k]);
+    pal_flat = (uint8_t)(!cu && i % NPALETTES == PAL_PAPER);
+    pal_ribbon = (uint8_t)(!cu && (i % NPALETTES == PAL_RIBBON || pal_flat));
+    pal_card = rgb565_mix(pal_bg, pal[0], 120);
+    pal_row = rgb565_mix(pal_bg, pal[0], 70);
+    for (k = 0; k < 4u; k++) {
+        uint16_t pt = PALETTES[i % NPALETTES].trk[k];
+        TE_COL[k] = cu ? theme.trk[k] : pt ? pt : TE_COL_DEF[k];
+        TE_MID[k] = cu ? rgb565_scale(theme.trk[k], 2u, 3u) : pt ? rgb565_scale(pt, 2u, 3u) : TE_MID_DEF[k];
+        TE_DIM[k] = cu ? rgb565_scale(theme.trk[k], 1u, 3u) : pt ? rgb565_scale(pt, 1u, 3u) : TE_DIM_DEF[k];
+    }
 }
 
 static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu) | ((c & 0xFFu) << 8)); }
@@ -83,6 +236,19 @@ static inline void cv_pset(int32_t x, int32_t y, uint16_t c)
     if ((uint32_t)x < cv_w && (uint32_t)y < cv_h)
         cv_px[(uint32_t)y * cv_w + (uint32_t)x] = swap16(c);
 }
+/* (K-GLITCH) c over the pixel already there, alpha a / 15: anti-aliased text on any background (not only on black) */
+static inline void cv_pblend(int32_t x, int32_t y, uint16_t c, uint32_t a)
+{
+    y += cv_oy;
+    if ((uint32_t)x < cv_w && (uint32_t)y < cv_h) {
+        uint16_t *p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+        uint32_t b = swap16(*p), r, g, bl;
+        r = (((c >> 11) & 31u) * a + ((b >> 11) & 31u) * (15u - a)) / 15u;
+        g = (((c >> 5) & 63u) * a + ((b >> 5) & 63u) * (15u - a)) / 15u;
+        bl = ((c & 31u) * a + (b & 31u) * (15u - a)) / 15u;
+        *p = swap16(r << 11 | g << 5 | bl);
+    }
+}
 
 static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 {
@@ -102,6 +268,20 @@ static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
             cv_px[(uint32_t)y * cv_w + (uint32_t)i] = sc;
 }
 
+/* K-GLITCH (ribbon): a rounded card, 2 px corners; edge == fill: no outline */
+static void cv_card(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t fill, uint16_t edge)
+{
+    if (pal_flat) {                              /* PAPER: square, framed in ink (the lit one: in red, twice as thick) */
+        cv_rect(x, y, w, h, edge == fill ? pal[3] : edge);
+        cv_rect(x + 1 + (edge != fill), y + 1 + (edge != fill), w - 2 - 2 * (edge != fill), h - 2 - 2 * (edge != fill), fill);
+        return;
+    }
+    cv_rect(x + 2, y, w - 4, h, edge);
+    cv_rect(x, y + 2, w, h - 4, edge);
+    cv_rect(x + 1, y + 1, w - 2, h - 2, edge);
+    cv_rect(x + 2, y + 1, w - 4, h - 2, fill);
+    cv_rect(x + 1, y + 2, w - 2, h - 4, fill);
+}
 static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
 {
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
@@ -123,36 +303,59 @@ static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
     }
 }
 
-/* glyph index of a character: lower case folds to upper case when the font
- * has none, anything missing (and C1 controls) draws as '?' */
+/* glyph index of a character: the screen shows capitals only (SLOOP 2.6: bold capitals read better on the
+ * small screen), so lower case folds to upper case, Latin-1 too (\xfc -> \xdc; not the division sign, nor sharp
+ * s and y diaeresis, which have none); anything missing (and C1 controls) draws as '?' */
 static uint32_t glyph(const felucca_font_t *f, uint32_t ch)
 {
-    if (ch >= 'a' && ch <= 'z' && f->last < 'a')
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 0xE0u && ch <= 0xFEu && ch != 0xF7u))
         ch -= 32u;
     if (ch < f->first || ch > f->last || (ch >= 127u && ch < 160u))
         ch = '?';
     return ch - f->first;
 }
 
-/* text, alpha-blended onto black with colour c; returns the end x */
+/* text, alpha-blended onto the background with colour c; returns the end x */
 static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
 {
     uint16_t ramp[16];
-    uint32_t r = c >> 11, g = (c >> 5) & 63u, b = c & 31u, a;
+    uint32_t a;
     for (a = 0; a < 16u; a++)
-        ramp[a] = (uint16_t)(((r * a / 15u) << 11) | ((g * a / 15u) << 5) | (b * a / 15u));
+        ramp[a] = rgb565_over(c, a, 15u);              /* (on black: c * a / 15, as before) */
     for (; *s; s++) {
         uint32_t gi = glyph(f, (uint8_t)*s), gx, gy, w, bpr;
         const uint8_t *gd;
         w = f->bw[gi];
-        bpr = (w + 1u) / 2u;
         gd = f->data + f->off[gi];
+        if (f->bits == 1u) {                           /* on / off pixels: full colour where a bit is set */
+            uint32_t sw = w >> f->sh;
+            for (gy = 0; gy < f->h; gy++)
+                for (gx = 0; gx < w; gx++) {
+                    uint32_t i = (gy >> f->sh) * sw + (gx >> f->sh);
+                    if ((gd[i >> 3] >> (7u - (i & 7u))) & 1u)
+                        cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[15]);
+                }
+            x += f->adv[gi];
+            continue;
+        }
+        if (f->bits == 2u) {                           /* (K-GLITCH) 2 bits a pixel, 4 a byte: alpha 0, 5, 10, 15 */
+            uint32_t b4 = ((w >> f->sh) + 3u) / 4u;
+            for (gy = 0; gy < f->h; gy++)
+                for (gx = 0; gx < w; gx++) {
+                    uint32_t sx = gx >> f->sh, v = (gd[(gy >> f->sh) * b4 + sx / 4u] >> (6u - 2u * (sx & 3u))) & 3u;
+                    if (v)
+                        cv_pblend(x - f->pad + (int32_t)gx, y + (int32_t)gy, c, v * 5u);
+                }
+            x += f->adv[gi];
+            continue;
+        }
+        bpr = ((w >> f->sh) + 1u) / 2u;
         for (gy = 0; gy < f->h; gy++)
             for (gx = 0; gx < w; gx++) {
-                uint32_t v = gd[gy * bpr + gx / 2u];
-                v = (gx & 1u) ? (v & 15u) : (v >> 4);
+                uint32_t sx = gx >> f->sh, v = gd[(gy >> f->sh) * bpr + sx / 2u];
+                v = (sx & 1u) ? (v & 15u) : (v >> 4);
                 if (v)
-                    cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[v]);
+                    cv_pblend(x - f->pad + (int32_t)gx, y + (int32_t)gy, c, v);   /* (K-GLITCH: over what is there) */
             }
         x += f->adv[gi];
     }
