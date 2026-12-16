@@ -1,0 +1,17 @@
+{
+  "name": "K-GLITCH",
+  "manufacturer": "OMNIPOTARD",
+  "version": "0.2.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "OKgl",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Drums",
+  "file32": "VST/kglitch-arm32.so",
+  "file64": "VST/kglitch-arm64.so",
+  "description": "K-GLITCH (FM-1 firmware, EXPERT mode) as an MPC instrument: breaks sliced and locked to the MPC's tempo, 48 GLITCH effects live on the pads and on a 16-step lane with TRIG conditions and chance, performance pads, slice loops, generator and CHAOS, 4-slot FX chain, kick and drums.",
+  "author": "OMNIPOTARD",
+  "url": "https://github.com/Guizmoh/K-Glitch",
+  "license": "MPL-2.0"
+}
