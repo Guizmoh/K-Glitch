@@ -51,6 +51,12 @@ static const float ROLL_STEPS[BRK_ROLL_DIVS] = {4.0f, 2.0f, 1.0f, 0.5f, 0.25f, 4
 static const float GATE_STEPS[BRK_GATE_DIVS] = {2.0f, 1.0f, 0.5f};
 const float BRK_KEY_SLICES[BRK_KEY_LENS] = {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 1.5f, 3.0f, 0.75f};
 const uint8_t BRK_KEY_ORDER[BRK_KEY_LENS] = {0u, 1u, 2u, 10u, 3u, 8u, 4u, 9u, 5u, 6u, 7u};
+#ifdef BRK_FREE_CUTS
+const float BRK_KEY_NOTE16[BRK_KEY_NOTES] = {0.5f, 2.0f / 3.0f, 1.0f, 4.0f / 3.0f, 2.0f, 8.0f / 3.0f, 3.0f, 4.0f, 6.0f, 8.0f,
+                                             16.0f};
+const char *const BRK_KEY_NOTE_NAME[BRK_KEY_NOTES] = {"1/8 BEAT", "1/6 BEAT", "1/4 BEAT", "1/3 BEAT", "1/2 BEAT",
+                                                      "2/3 BEAT", "3/4 BEAT", "1 BEAT", "1.5 BEATS", "2 BEATS", "1 BAR"};
+#endif
 const char *const BRK_KEY_MODE_NAME[BRK_KEY_MODES] = {"LOOP", "PING-PONG", "REVERSE", "ONE SHOT"};
 
 typedef struct { int8_t slice; uint8_t down; } kev_t;
@@ -359,7 +365,7 @@ static brk_keyset_t keyset_of(int32_t s)
 {
     keyword_t u;
     u.w = (s >= 0 && (uint32_t)s < BRK_SLICE_SET) ? p_keys[s] : 0x00000003u;   /* (the defaults: one slice, LOOP) */
-    if (u.k.len >= BRK_KEY_LENS)
+    if (u.k.len >= BRK_KEY_LENS_ALL)
         u.k.len = 3u;
     if (u.k.mode >= BRK_KEY_MODES)
         u.k.mode = KEY_LOOP;
@@ -370,6 +376,12 @@ static brk_keyset_t keyset_of(int32_t s)
 static void key_refresh(lane_t *k, const brk_break_t *b, int32_t s)
 {
     k->set = keyset_of(s);
+#ifdef BRK_FREE_CUTS
+    if (k->set.len >= BRK_KEY_LENS) {   /* (in beats: that long, whatever the slice) */
+        k->steps = BRK_KEY_NOTE16[k->set.len - BRK_KEY_LENS];
+        return;
+    }
+#endif
     k->steps = BRK_KEY_SLICES[k->set.len] * (float)(b->bars * BRK_STEPS_PER_BAR) / (float)b->nslices;
 #ifdef BRK_FREE_CUTS
     if (s >= 0 && (uint32_t)s < b->nslices && b->len) {   /* (the VST: the slice's own length, cuts being anywhere;

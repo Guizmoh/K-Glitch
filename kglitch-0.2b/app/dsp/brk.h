@@ -101,6 +101,15 @@ typedef struct {
 extern const float BRK_KEY_SLICES[BRK_KEY_LENS];
 float brk_key_decay_ms(uint32_t d);     /* (0.9.50: DECAY d, 1..15: each repeat to -40 dB in 25 .. 1970 ms; 0: none) */
 extern const uint8_t BRK_KEY_ORDER[BRK_KEY_LENS];   /* the lengths shortest first: 0 1 2 10 3 8 4 9 5 6 7 */
+#ifdef BRK_FREE_CUTS                     /* K-GLITCH for MPC: after the slices' lengths, lengths in beats whatever the slice
+                                          * (1/8 beat .. 1 bar, triplets too): the window that long, restarting on that grid */
+#define BRK_KEY_NOTES 11u
+#define BRK_KEY_LENS_ALL (BRK_KEY_LENS + BRK_KEY_NOTES)
+extern const float BRK_KEY_NOTE16[BRK_KEY_NOTES];       /* each one in 16ths */
+extern const char *const BRK_KEY_NOTE_NAME[BRK_KEY_NOTES];
+#else
+#define BRK_KEY_LENS_ALL BRK_KEY_LENS
+#endif
 
 /* each slice's own effect (PRD B-32), whenever that slice plays (the loop, a key, a roll): a filter, crunch, drive or
  * ring mod on the slice alone, or a throw of it into the FX chain's delay (ECHO) or reverb (VERB); and its own level.

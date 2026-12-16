@@ -115,6 +115,17 @@ const uint8_t PADFX[kPadFx][4] = {{SLX_OFF, 0, 0, 100}, {SLX_LOPASS, 45, 20, 100
 constexpr int kPadFxCustom = kPadFx;     // the FX Bxx / Slice Preset choice after the presets: the slice's own settings
 
 // One slice's own settings (CHOP's slice editor): its effect whenever it plays, and how its pad plays it
+// CHOP › REPEAT's LENGTH list: the lengths in beats first (the slice's own LENGTH values 11..21), then in slices, shortest
+// first (BRK_KEY_ORDER): its place j is LENGTH REP_LEN[j]
+constexpr int kRepLens = (int)BRK_KEY_LENS_ALL;
+const uint8_t REP_LEN[kRepLens] = {11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 0, 1, 2, 10, 3, 8, 4, 9, 5, 6, 7};
+static_assert(BRK_KEY_LENS == 11u && BRK_KEY_NOTES == 11u, "REP_LEN lists every LENGTH");
+inline int repOf(int len)
+{
+    for (int j = 0; j < kRepLens; ++j)
+        if (REP_LEN[j] == len) return j;
+    return 0;
+}
 struct SliceSet
 {
     uint8_t fx = SLX_OFF, amt = 0, tone = 0, lvl = 100;   // brk_slicefx_t
@@ -385,7 +396,8 @@ constexpr double kUserBreakMaxSec = 30.0, kUserSampleMaxSec = 4.0;
 constexpr int kRows = 10, kBrMax = 4000;  // the SAMPLE page: ten rows a page, 4000 entries a folder at most
 constexpr int kZoomCols = 96, kZoomLv = 14;  // the chop editor's wave: 96 columns, 14 heights, outside / the slice / playing,
 constexpr int kZoomFrames = 2 * 3 * kZoomLv; // each with a cut in it or not
-constexpr int kShown = kWaveCols + 16 + 2 * kRows + kZoomCols + 8;
+constexpr int kMeterLv = 25;               // the MIX page's meters: 0 nothing, then 2 dB a step up to 0 dBFS (24)
+constexpr int kShown = kWaveCols + 16 + 2 * kRows + kZoomCols + 8 + 3;   // (the last three: the meters)
 
 // The .wav files of a folder, sorted by name.
 std::vector<std::string> listWavs(const std::string& dir)
@@ -811,7 +823,12 @@ bool buildUserBreak(const std::string& f, Break& b)
     uint32_t rate = 0;
     if (!readMono(f, kUserBreakMaxSec, x, rate)) return false;
     double nb = bpmFromName(f), bpm = 0.0;
-    {                                    // digital silence (nothing above 16-bit dither) at the start out, and at
+    bool exact = false;                  // (a loop exactly as long as its name's tempo says, a capture: taken as it is)
+    if (nb > 0.0) {
+        long bn = std::lround(nb * (double)x.size() / rate / 240.0);
+        exact = bn >= 1 && bn <= 4 && std::fabs((double)x.size() - (double)bn * 240.0 / nb * rate) <= rate * 0.005;
+    }
+    if (!exact) {                        // digital silence (nothing above 16-bit dither) at the start out, and at
         size_t a = 0, z = x.size();      // the end without a tempo in the name (with one, the length follows it)
         const float th = 2.0f / 32768.0f;
         while (a < z && std::fabs(x[a]) < th) ++a;
@@ -972,14 +989,15 @@ public:
     int pSeqOn;
     int pUserBrk, pPercSmp[3], pSmpTune[3], pSmpFade[3];
     int pChops, pChopMode, pOrdOn, pChopRec, pOrdRnd, pOrdUndo, pOrdClear, pOrd[kOrdSteps], pPadFx[32];
+    int pRepLen[32], pRepMode[32];         // CHOP › REPEAT: each pad's LENGTH and MODE (the slice's own, shown and set there)
     // what CHOP shows, written by the plugin (read only, never saved as anything that matters): first..last in a row
     int pEdit, pWaveTouch, pSlPre, pSlFx, pSlAmt, pSlTone, pSlLvl, pSlLen, pSlPitch, pSlMode, pSlDecay;
     int pSlHear, pSlPrev, pSlNext, pSlAll, pSlReset, pSlFilt, pSlCut, pSlRes;
     int pLoopPlay, pVel, pChopSens, pBrSel, pBrRowT, pBrOpen, pBrUp, pBrHear, pBrPgUp, pBrPgDn, pBrTo, pBrAuto, pExpMidi, pExpSl;
     int pBrPath, pBrInfo, pBrPage, pBrHi, pBrRow[10], pBrKind[10];
     int pCutStart, pCutEnd, pCutZoom, pCutTouch, pCutSplit, pCutMerge, pCutHit, pCutAuto, pZeroSnap, pCutUndo, pResample,
-        pUiLast = -2;
-    int pZw[kZoomCols], pZStart, pZEnd, pZPos, pCutInfo, pRecInfo;
+        pCapture, pCapLen, pCapTo, pUiLast = -2;
+    int pZw[kZoomCols], pZStart, pZEnd, pZPos, pCutInfo, pRecInfo, pCapInfo, pMeterL, pMeterR, pMeterGr;
     int pInfo, pPlayPos, pPlaySlice, pPlayStep, pBarStep, pSlCount, pHeld, pWave[kWaveCols];
     int pDispFirst = -1, pDispLast = -2;
 
@@ -1059,6 +1077,7 @@ public:
             if (BRK_KEY_SLICES[i] == 0.75f) std::snprintf(t, sizeof t, "3/4 SL");
             keyLens.push_back(t);
         }
+        for (int i = 0; i < (int)BRK_KEY_NOTES; ++i) keyLens.push_back(BRK_KEY_NOTE_NAME[i]);   // (then in beats)
         pKeyLen = addParam(choiceParam("keylen", "Key Length", keyLens, 3));
         pKeyPitch = addParam(intParam("keypitch", "Key Pitch", -12, 12, 0, "st"));
         pKeyMode = addParam(choiceParam("keymode", "Key Mode", names(BRK_KEY_MODE_NAME, BRK_KEY_MODES), 0));
@@ -1195,6 +1214,22 @@ public:
             std::snprintf(nm, sizeof nm, "FX %c%02d", i < 16 ? 'B' : 'C', i % 16 + 1);
             pPadFx[i] = addParam(choiceParam(("padfx" + std::to_string(i + 1)).c_str(), nm, padFxChoices, 0));
         }
+        {                                         // REPEAT: in beats first, then in slices, shortest first
+            std::vector<std::string> rl;
+            for (int j = 0; j < kRepLens; ++j) rl.push_back(keyLens[(size_t)REP_LEN[j]]);
+            auto ui = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
+            for (int i = 0; i < 32; ++i) {
+                char nm[16];
+                std::snprintf(nm, sizeof nm, "Len %c%02d", i < 16 ? 'B' : 'C', i % 16 + 1);
+                pRepLen[i] = ui(choiceParam(("replen" + std::to_string(i + 1)).c_str(), nm, rl, repOf(3)));
+            }
+            for (int i = 0; i < 32; ++i) {
+                char nm[16];
+                std::snprintf(nm, sizeof nm, "Mode %c%02d", i < 16 ? 'B' : 'C', i % 16 + 1);
+                pRepMode[i] = ui(choiceParam(("repmode" + std::to_string(i + 1)).c_str(), nm,
+                                             names(BRK_KEY_MODE_NAME, BRK_KEY_MODES), 0));
+            }
+        }
         // the slice editor: the slice touched on the wave, its settings (the plugin copies them in and out of the slice)
         {
             auto ui = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -1242,7 +1277,11 @@ public:
             pZeroSnap = ui(boolParam("zerosnap", "Zero Snap", true));
             pCutUndo = ui(boolParam("cutundo", "Cut Undo", false));
             pResample = ui(boolParam("resample", "Resample", false));
-            pUiLast = pResample;
+            // CAPTURE: 1, 2 or 4 bars of what K-GLITCH plays, from the next bar line, made the loop (and a .wav)
+            pCapture = ui(boolParam("capture", "Capture", false));
+            pCapLen = ui(choiceParam("caplen", "Capture Len", {"1 BAR", "2 BARS", "4 BARS"}, 1));
+            pCapTo = ui(choiceParam("capto", "Capture To", {"LOOP + WAV", "WAV ONLY"}, 0));
+            pUiLast = pCapTo;
         }
         // the display (last, so nothing saved moves when it grows)
         auto ro = [&](mpc::Param p) { p.automatable = false; return addParam(p); };
@@ -1274,7 +1313,11 @@ public:
         pZPos = ro(intParam("zpos", "Zoom Pos", 0, kZoomCols, kZoomCols));
         pCutInfo = ro(intParam("cutinfo", "Cut Info", 0, 999, 0));
         pRecInfo = ro(intParam("recinfo", "Rec Info", 0, 999, 0));
-        pDispLast = pRecInfo;
+        pCapInfo = ro(intParam("capinfo", "Cap Info", 0, 999, 0));
+        pMeterL = ro(intParam("meterl", "Meter L", 0, kMeterLv - 1, 0));     // the output, left and right
+        pMeterR = ro(intParam("meterr", "Meter R", 0, kMeterLv - 1, 0));
+        pMeterGr = ro(intParam("metergr", "Meter GR", 0, kMeterLv - 1, 0)); // the limiter's reduction, 0.5 dB a step
+        pDispLast = pMeterGr;
         int st = !owner_ ? 1 : nBank_ == 0 ? 2 : 0;
         set(pStatus, (float)st);
     }
@@ -1363,6 +1406,7 @@ public:
     {
         if (i >= pEdit && i <= pUiLast) return true;   // (the editor's, the SAMPLE page's, the chop editor's: in a row)
         if (i == pKeyLen || i == pKeyPitch || i == pKeyMode || i == pKeyDecay) return true;
+        if (i >= pRepLen[0] && i <= pRepMode[31]) return true;
         return i >= pPadFx[0] && i <= pPadFx[31];
     }
     void uiChanged(int index, int v)
@@ -1491,7 +1535,19 @@ public:
             }
             return true;
         }
-        return index == pBrTo || index == pBrAuto;
+        if (index == pCapture) {                  // CAPTURE: a press arms it (the worker readies the take); again: let go
+            if (pressed(index, v)) {
+                momentary_ |= 1u << 16;
+                int cs = capState_.load(std::memory_order_acquire);
+                if (cs == 0) capWant_.store(true);
+                else if (cs == 1 || cs == 2) {
+                    capState_.store(0, std::memory_order_release);
+                    capCancel_.store(true);
+                }
+            }
+            return true;
+        }
+        return index == pBrTo || index == pBrAuto || index == pCapLen || index == pCapTo;
     }
     // (audio thread, in process) the page's buttons back up, and told to the MPC
     void browseButtons()
@@ -1499,17 +1555,22 @@ public:
         uint32_t m = momentary_;
         momentary_ = 0u;
         const int P[] = {pBrRowT, pBrOpen, pBrUp, pBrHear, pExpMidi, pExpSl, pBrPgUp, pBrPgDn, pCutTouch, pCutSplit,
-                         pCutMerge, pCutHit, pCutAuto, pWaveTouch, pCutUndo, pResample};
-        for (int b = 0; b < 16; ++b)
+                         pCutMerge, pCutHit, pCutAuto, pWaveTouch, pCutUndo, pResample, pCapture};
+        for (int b = 0; b < 17; ++b)
             if (m >> b & 1u) selfReset(P[b]);
         if (notifySel_) {
             notifySel_ = false;
             notify(pBrSel);
         }
         int rq = selBrkReq_.exchange(0);       // a loop loaded: User Break on its place, cut on its hits (TRANSIENT, AUTO:
-        if (rq > 0) {                          // the chop editor then for the finest)
+        if (rq > 0) {                          // the chop editor then for the finest; a capture: on the grid, in time)
+            int cm = selBrkMode_.exchange(CM_TRANS);
             set(pUserBrk, (float)rq);
-            set(pChopMode, (float)CM_TRANS);
+            set(pChopMode, (float)cm);
+            if (capSeqOff_.exchange(false)) {  // (a capture with the drums in it: the drums' own steps no longer doubled)
+                set(pSeqOn, 0.0f);
+                notify(pSeqOn);
+            }
             set(pChops, 0.0f);
             set(pEdit, 0.0f);
             for (int i : {pUserBrk, pChopMode, pChops, pEdit}) notify(i);
@@ -1715,17 +1776,17 @@ public:
         (void)drum;
         return true;
     }
-    void loadFile(const std::string& path)
+    bool loadFile(const std::string& path, int as = -1)   // (as: BREAK, SNARE, HAT, CLAP; -1 LOAD TO's)
     {
-        int to = clampi(getInt(pBrTo), 0, 3);
+        int to = as >= 0 ? clampi(as, 0, 3) : clampi(getInt(pBrTo), 0, 3);
         bool brk = to == 0;
         message("LOADING " + shortName(path));
         int k = freeSlot(brk, path);
-        if (k == kUserSlots) { message("32 PLACES IN USE: TRY AGAIN"); return; }
+        if (k == kUserSlots) { message("32 PLACES IN USE: TRY AGAIN"); return false; }
         if (k < 0) k = -k - 1;
         else if (!fillSlot(brk, k, path, to - 1)) {
             message(brk ? "NOT A LOOP (WAV, 40-300 BPM)" : "NOT A WAV K-GLITCH READS");
-            return;
+            return false;
         }
         if (brk) {
             selBrkReq_.store(k + 1);
@@ -1736,6 +1797,7 @@ public:
             selSmpReq_.store((to - 1) << 8 | (k + 1));
             message(std::string(DR[to - 1]) + " " + std::to_string(k + 1) + ": " + shortName(path));
         }
+        return true;
     }
     // HEAR: the file as it is, through the plugin's output (a new one stops the one before)
     void hear(const std::string& path)
@@ -1961,6 +2023,119 @@ public:
         recDone_.fetch_add(1);
         recState_.store(0);
     }
+    // CAPTURE (audio thread): armed, the take begins at the MPC's next bar line (4/4; stopped: at once) and runs its bars
+    // at the tempo then, sample for sample; ended, the worker's
+    void capBlock(const float* L, const float* R, int n, bool synced, double ppq, float bpm)
+    {
+        int cs = capState_.load(std::memory_order_acquire), from = 0;
+        if (cs == 1) {
+            if (synced) {
+                double q = ppq < 0.0 ? ppq : std::fmod(ppq, 4.0);
+                double dist = q < 0.0 ? -q : q < 1e-6 ? 0.0 : 4.0 - q;
+                double at = dist * 60.0 / (double)bpm * 44100.0;
+                if (at >= (double)n) return;
+                from = std::min(n - 1, (int)std::lround(at));
+            }
+            double len = (double)(1 << clampi(capBars_.load(), 0, 2)) * 240.0 / (double)bpm * 44100.0;
+            capTotal_.store(std::min(kCapMax, (uint32_t)std::lround(len)));
+            capPos_.store(0u);
+            capBpm_.store(bpm);
+            capSeq_.store(getBool(pSeqOn));
+            capState_.store(2, std::memory_order_release);
+            cs = 2;
+        }
+        if (cs != 2) return;
+        uint32_t pos = capPos_.load(), tot = capTotal_.load();
+        if (capBuf_.size() < (size_t)tot * 2u) return;
+        for (int i = from; i < n && pos < tot; ++i, ++pos) {
+            capBuf_[(size_t)pos * 2u] = L[i];
+            capBuf_[(size_t)pos * 2u + 1u] = R[i];
+        }
+        capPos_.store(pos);
+        if (pos >= tot) capState_.store(3, std::memory_order_release);
+    }
+    bool writeWav24(const std::string& path, const float* lr, uint32_t frames)
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+        wavHeader24(f, frames, 44100u);
+        std::vector<uint8_t> buf;
+        buf.reserve((size_t)frames * 6u);
+        for (size_t i = 0; i < (size_t)frames * 2u; ++i) {
+            float x = lr[i];
+            x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
+            int32_t v = (int32_t)std::lround((double)x * 8388607.0);
+            buf.push_back((uint8_t)v);
+            buf.push_back((uint8_t)(v >> 8));
+            buf.push_back((uint8_t)(v >> 16));
+        }
+        bool ok = std::fwrite(buf.data(), 1, buf.size(), f) == buf.size();
+        return std::fclose(f) == 0 && ok;
+    }
+    // CAPTURE (worker): room for the take, then armed; the take ended: a .wav in K-GLITCH/Exports/Capture named with its
+    // tempo ("CAP 01 - 172 BPM.wav": the loop exactly its bars), and (LOOP + WAV) loaded as the loop, cut on the grid
+    void capPump()
+    {
+        if (capCancel_.exchange(false)) {
+            {
+                std::lock_guard<std::mutex> g(mx_);
+                capLast_ = "CANCELLED";
+            }
+            message("CAPTURE CANCELLED");
+            capDone_.fetch_add(1);
+        }
+        int cs = capState_.load(std::memory_order_acquire);
+        if (cs == 0 && capWant_.exchange(false)) {
+            if (capBuf_.size() < (size_t)kCapMax * 2u) capBuf_.assign((size_t)kCapMax * 2u, 0.0f);
+            capBars_.store(clampi(getInt(pCapLen), 0, 2));
+            capState_.store(1, std::memory_order_release);
+            message("CAPTURE: FROM THE NEXT BAR");
+            return;
+        }
+        if (cs != 3) return;
+        uint32_t n = capPos_.load();
+        int bars = 1 << clampi(capBars_.load(), 0, 2);
+        char tb[24];
+        std::snprintf(tb, sizeof tb, "%.2f", (double)capBpm_.load());
+        std::string tempo = tb;
+        while (!tempo.empty() && tempo.back() == '0') tempo.pop_back();
+        if (!tempo.empty() && tempo.back() == '.') tempo.pop_back();
+        std::string dir = kgDir() + "/Exports/Capture", path;
+        bool ok = makeDirs(dir);
+        for (int k = 1; ok && k < 100 && path.empty(); ++k) {   // (the tempo last in the name: the loader reads it)
+            char nm[64];
+            std::snprintf(nm, sizeof nm, "CAP %02d - %s BPM.wav", k, tempo.c_str());
+            if (!exists(dir + "/" + nm)) path = dir + "/" + nm;
+        }
+        ok = ok && !path.empty() && writeWav24(path, capBuf_.data(), n);
+        capState_.store(0, std::memory_order_release);   // (the take written: the room free for the next)
+        std::string nm = ok ? shortName(path) : std::string();
+        std::string last;
+        if (!ok) {
+            last = "CANNOT WRITE ON THE DRIVE";
+            message(last);
+        } else if (getInt(pCapTo) == 1) {
+            last = nm + ": .WAV IN EXPORTS";
+            listDir(dir, path);                   // (on the SAMPLE page)
+            message("CAPTURED " + std::to_string(bars) + (bars > 1 ? " BARS" : " BAR") + ": EXPORTS/CAPTURE");
+        } else {
+            selBrkMode_.store(CM_GRID);
+            capSeqOff_.store(capSeq_.load());
+            if (loadFile(path, 0)) {
+                last = nm + ": THE LOOP";
+                message("CAPTURED: NOW THE LOOP, PADS B / C" + std::string(capSeq_.load() ? ", DRUM SEQ OFF" : ""));
+            } else {
+                selBrkMode_.store(CM_TRANS);
+                capSeqOff_.store(false);
+                last = nm + ": .WAV IN EXPORTS";
+            }
+        }
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            capLast_ = last;
+        }
+        capDone_.fetch_add(1);
+    }
     void work()
     {
         listDir(std::string());
@@ -2008,6 +2183,7 @@ public:
                 exportSlices();
             }
             recPump();
+            capPump();
             int s = brSel_.load(), gn = brGen_.load();   // AUTO HEAR: a file selected is heard (not a folder just opened)
             if (gn == seenGen && s != seen && getBool(pBrAuto) && selected(e) && !e.dir) hear(e.path);
             seen = s;
@@ -2026,7 +2202,7 @@ public:
     void sliceDefaults(SliceSet& s) const
     {
         s = SliceSet();
-        s.len = (uint8_t)clampi(getInt(pKeyLen), 0, (int)BRK_KEY_LENS - 1);
+        s.len = (uint8_t)clampi(getInt(pKeyLen), 0, (int)BRK_KEY_LENS_ALL - 1);
         s.pitch = (int8_t)getInt(pKeyPitch);
         s.mode = (uint8_t)clampi(getInt(pKeyMode), 0, BRK_KEY_MODES - 1);
         s.decay = (uint8_t)clampi(getInt(pKeyDecay), 0, 15);
@@ -2072,6 +2248,18 @@ public:
         notify(pPadFx[e]);
         notify(pSlPre);
     }
+    void repShow(int k)                   // REPEAT shows pad k's LENGTH and MODE as its slice has them
+    {
+        if (k < 0 || k >= 32) return;
+        bool was = syncing_;
+        syncing_ = true;
+        set(pRepLen[k], (float)repOf(sl_[k].len));
+        set(pRepMode[k], (float)clampi(sl_[k].mode, 0, BRK_KEY_MODES - 1));
+        syncing_ = was;
+        notify(pRepLen[k]);
+        notify(pRepMode[k]);
+    }
+    void repShowAll() { for (int k = 0; k < 32; ++k) repShow(k); }
     uint32_t sliceCount() const
     {
         return curBreak_ >= 0 ? cutOf(breaks_[(size_t)curBreak_], curCut_).nslices : 16u;
@@ -2079,6 +2267,16 @@ public:
     // true: the index was the slice editor's (nothing else to do)
     bool sliceChanged(int index, int v)
     {
+        if (index >= pRepLen[0] && index <= pRepMode[31]) {   // REPEAT: a pad's LENGTH or MODE, into its slice
+            bool len = index <= pRepLen[31];
+            int k = index - (len ? pRepLen[0] : pRepMode[0]);
+            if (syncing_ || k < 0 || k >= 32) return true;
+            if (len) sl_[k].len = REP_LEN[clampi(v, 0, kRepLens - 1)];
+            else sl_[k].mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1);
+            dirty_.store(true, std::memory_order_release);
+            if (k == editIdx()) syncProxies();
+            return true;
+        }
         for (int k = 0; k < 32; ++k)
             if (index == pPadFx[k]) {
                 if (!syncing_ && v < kPadFx) presetInto(sl_[k], v);
@@ -2087,12 +2285,13 @@ public:
             }
         if (index == pKeyLen || index == pKeyPitch || index == pKeyMode || index == pKeyDecay) {
             for (SliceSet& c : sl_) {             // (the BREAK page's: every slice's pad at once)
-                if (index == pKeyLen) c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS - 1);
+                if (index == pKeyLen) c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS_ALL - 1);
                 else if (index == pKeyPitch) c.pitch = (int8_t)clampi(v, -12, 12);
                 else if (index == pKeyMode) c.mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1);
                 else c.decay = (uint8_t)clampi(v, 0, 15);
             }
             if (!syncing_) syncProxies();
+            if (index == pKeyLen || index == pKeyMode) repShowAll();
             return true;
         }
         if (index == pEdit) {
@@ -2132,9 +2331,9 @@ public:
         else if (index == pSlAmt && c.amt != u) { c.amt = u; markCustom(e); }
         else if (index == pSlTone && c.tone != u) { c.tone = u; markCustom(e); }
         else if (index == pSlLvl && c.lvl != u) { c.lvl = u; markCustom(e); }
-        else if (index == pSlLen) c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS - 1);
+        else if (index == pSlLen) { c.len = (uint8_t)clampi(v, 0, (int)BRK_KEY_LENS_ALL - 1); repShow(e); }
         else if (index == pSlPitch) c.pitch = (int8_t)clampi(v, -12, 12);
-        else if (index == pSlMode) c.mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1);
+        else if (index == pSlMode) { c.mode = (uint8_t)clampi(v, 0, BRK_KEY_MODES - 1); repShow(e); }
         else if (index == pSlDecay) c.decay = (uint8_t)clampi(v, 0, 15);
         else if (index == pSlFilt) c.filt = (uint8_t)clampi(v, 0, BRK_SLF - 1);
         else if (index == pSlCut) c.cut = (uint8_t)clampi(v, 0, 100);
@@ -2162,6 +2361,7 @@ public:
                     set(pPadFx[k], (float)getInt(pPadFx[e]));
                 }
             syncing_ = was;
+            repShowAll();
         } else if (c == 5) {
             sliceDefaults(sl_[e]);
             bool was = syncing_;
@@ -2169,6 +2369,7 @@ public:
             set(pPadFx[e], 0.0f);
             syncing_ = was;
             syncProxies();
+            repShow(e);
         }
         dirty_.store(true, std::memory_order_release);
     }
@@ -2531,6 +2732,20 @@ public:
             else { std::snprintf(t, sizeof t, "%.3f s", (double)at / r); out = t; }
             return true;
         }
+        if (index == pCapInfo) {                  // CAPTURE: armed, the bar it is in, saved; else the last one
+            int cs = capState_.load(), bars = 1 << clampi(capBars_.load(), 0, 2);
+            uint32_t bf = std::max(1u, capTotal_.load() / (uint32_t)bars);
+            if (cs == 1) out = "ARMED: NEXT BAR";
+            else if (cs == 2) {
+                std::snprintf(t, sizeof t, "REC  BAR %u / %d", std::min<uint32_t>(capPos_.load() / bf + 1u, (uint32_t)bars), bars);
+                out = t;
+            } else if (cs == 3) out = "SAVING...";
+            else {
+                std::lock_guard<std::mutex> g(mx_);
+                out = capLast_.empty() ? std::string("PRESS CAPTURE") : capLast_;
+            }
+            return true;
+        }
         if (index == pRecInfo) {                  // RESAMPLE: the take's length while it runs, else the last one's
             if (recState_.load()) {
                 std::snprintf(t, sizeof t, "REC  %.1f S", (double)recFrames_.load() / 44100.0);
@@ -2843,7 +3058,7 @@ public:
                 c.amt = (uint8_t)clampi(q[1], 0, 100);
                 c.tone = (uint8_t)clampi(q[2], 0, 100);
                 c.lvl = (uint8_t)clampi(q[3], 0, 100);
-                c.len = (uint8_t)clampi(q[4], 0, (int)BRK_KEY_LENS - 1);
+                c.len = (uint8_t)clampi(q[4], 0, (int)BRK_KEY_LENS_ALL - 1);
                 c.mode = (uint8_t)clampi(q[5], 0, BRK_KEY_MODES - 1);
                 c.decay = (uint8_t)clampi(q[6], 0, 15);
                 c.pitch = (int8_t)clampi((int8_t)q[7], -12, 12);
@@ -2915,6 +3130,7 @@ public:
             syncing_ = true;                      // (the presets' names as saved, their settings not loaded again)
             for (int k = 0; k < 32; ++k) set(pPadFx[k], (float)S.padfx[k]);
             syncing_ = was;
+            repShowAll();
         }
         for (int i = 0; i < S.nman; ++i) {
             const Staged::Man& m = S.man[i];
@@ -3058,7 +3274,7 @@ public:
             brk_slicefx((uint32_t)k, &f);
             brk_keyset_t ks;
             brk_keyset_defaults(&ks);
-            ks.len = (uint8_t)clampi(c.len, 0, (int)BRK_KEY_LENS - 1);
+            ks.len = (uint8_t)clampi(c.len, 0, (int)BRK_KEY_LENS_ALL - 1);
             ks.pitch = c.pitch;
             ks.mode = (uint8_t)clampi(c.mode, 0, BRK_KEY_MODES - 1);
             ks.start = (uint8_t)(clampi(c.decay, 0, 15) << 4);
@@ -3381,9 +3597,33 @@ public:
             notify(pCutStart);
             notify(pCutEnd);
         }
+        {                                          // CAPTURE: 1..299 recording (its bar), 300 armed, 400 saving, 500+
+            int cs = capState_.load(), bars = 1 << clampi(capBars_.load(), 0, 2);
+            uint32_t bf = std::max(1u, capTotal_.load() / (uint32_t)bars);
+            show(kShown - 3, pCapInfo, cs == 2 ? (int)std::min<uint32_t>(capPos_.load() / bf + 1u, 299u) : cs == 1 ? 300
+                                       : cs == 3 ? 400 : 500 + capDone_.load() % 9, 999);
+        }
         show(kShown - 4, pRecInfo, recState_.load() ? (int)(recFrames_.load() / 4410u % 989u) + 1 :
                                    990 + recDone_.load() % 9, 999);
         show(kShown - 5, pCutInfo, (int)((uint32_t)(cutGen_.load() * 7 + (has ? ed : 40) * 13 + (curCut_ >> 8) * 3 + v.nslices) % 998u) + 1, 999);
+    }
+    // the MIX page's meters: the peak since the last time, falling back 1.4 dB a frame (about 47 dB a second)
+    void showMeters()
+    {
+        auto step = [](float pk) {
+            if (pk < 0.004f) return 0;                       // (below -48 dBFS: nothing lit)
+            float db = 20.0f * std::log10(pk);
+            return clampi((int)std::lround((db + 48.0f) * 0.5f), 1, kMeterLv - 1);
+        };
+        mL_ = std::max(pkL_, mL_ * 0.85f);
+        mR_ = std::max(pkR_, mR_ * 0.85f);
+        float gr = grMin_ < 1.0f ? -20.0f * std::log10(std::max(grMin_, 1e-3f)) : 0.0f;
+        mGr_ = std::max(gr, mGr_ - 0.6f);
+        pkL_ = pkR_ = 0.0f;
+        grMin_ = 1.0f;
+        show(kShown - 11, pMeterL, step(mL_), kMeterLv - 1);
+        show(kShown - 10, pMeterR, step(mR_), kMeterLv - 1);
+        show(kShown - 9, pMeterGr, clampi((int)std::lround(mGr_ * 2.0f), 0, kMeterLv - 1), kMeterLv - 1);
     }
     void showDisplay(const brk_status_t& st)
     {
@@ -3426,6 +3666,7 @@ public:
         }
         show(kWaveCols, pPlayPos, pos, kWaveCols);
         if (curBreak_ >= 0) showZoom(st, playSl, ed);
+        showMeters();
         show(kWaveCols + 1, pPlaySlice, playSl + 1, 32);
         show(kWaveCols + 2, pPlayStep, step, kOrdSteps);
         show(kWaveCols + 3, pBarStep, bar, 16);
@@ -3569,8 +3810,10 @@ public:
                 if (hearKey_ < (int)v.nslices && v.len)
                     steps = (float)(v.slice[hearKey_ + 1] - v.slice[hearKey_]) * (float)(v.bars * BRK_STEPS_PER_BAR) / (float)v.len;
             }
-            float len = std::min(4.0f, std::max(1.0f, BRK_KEY_SLICES[clampi(c.len, 0, (int)BRK_KEY_LENS - 1)]));
-            hearLeft_ = (int)(steps * len * sp16);
+            float w16 = c.len >= BRK_KEY_LENS                    // (in beats: a beat at least, a few of its repeats)
+                        ? std::min(16.0f, std::max(4.0f, BRK_KEY_NOTE16[std::min<int>(c.len - BRK_KEY_LENS, BRK_KEY_NOTES - 1)]))
+                        : steps * std::min(4.0f, std::max(1.0f, BRK_KEY_SLICES[c.len]));
+            hearLeft_ = (int)(w16 * sp16);
             brk_key(hearKey_, 1);
         } else if (hearKey_ >= 0) {
             hearLeft_ -= n;
@@ -3622,6 +3865,8 @@ public:
             done += m;
         }
         if (recState_.load(std::memory_order_acquire) == 1) recBlock(outL, outR, n);   // RESAMPLE (not HEAR's file)
+        if (capState_.load(std::memory_order_acquire) == 1 || capState_.load() == 2)   // CAPTURE (nor HEAR's)
+            capBlock(outL, outR, n, t.valid && t.playing && t.ppqValid, t.ppqPos, bpm);
         int pv = pvState_.load();              // HEAR on the SAMPLE page: the file as it is, over the rest
         if (pv == 2) {
             pvState_.store(0);
@@ -3748,6 +3993,9 @@ public:
             float ol = softLim(dl * limG_) * master, orr = softLim(dr * limG_) * master;
             L[i] = std::fabs(ol) < 1e-20f ? 0.0f : ol;   // (nothing tiny out: some hosts slow down on denormals)
             R[i] = std::fabs(orr) < 1e-20f ? 0.0f : orr;
+            pkL_ = std::max(pkL_, std::fabs(L[i]));
+            pkR_ = std::max(pkR_, std::fabs(R[i]));
+            if (limG_ < grMin_) grMin_ = limG_;
         }
         dispAge_ += m;
         if (dispAge_ >= 1323u) {                  // (30 ms)
@@ -3805,6 +4053,7 @@ private:
     bool waveDirty_ = true, ordTake_ = false, ordUndoOk_ = false;
     uint8_t ordUndo_[kOrdSteps] = {};
     uint32_t dispAge_ = 0u;
+    float pkL_ = 0.0f, pkR_ = 0.0f, grMin_ = 1.0f, mL_ = 0.0f, mR_ = 0.0f, mGr_ = 0.0f;   // (the meters: audio thread)
     bool padEdit_ = false;
     uint32_t padsHeld_ = 0u;                  // the slice pads held (B01 bit 0 .. C16 bit 31), the last one pressed
     int padLast_ = -1;                    // (a slice's pad opened it: not heard again)
@@ -3874,6 +4123,15 @@ private:
     std::atomic<int> recState_{0};               // 0 off, 1 recording, 2 ending (the worker closes the file, then 0)
     std::atomic<bool> recLost_{false};
     std::atomic<int> recDone_{0};
+    // CAPTURE: the take in memory (the worker makes room once, the audio thread fills it from a bar line, the worker writes
+    // it and makes it the loop). 0 off, 1 armed (waiting for the bar line), 2 recording, 3 done (the worker's)
+    static constexpr uint32_t kCapMax = 4u * 240u * 44100u / 40u;   // 4 bars at 40 BPM
+    std::vector<float> capBuf_;                  // (stereo, interleaved)
+    std::atomic<int> capState_{0}, capBars_{1}, capDone_{0}, selBrkMode_{CM_TRANS};
+    std::atomic<uint32_t> capPos_{0u}, capTotal_{0u};
+    std::atomic<float> capBpm_{170.0f};
+    std::atomic<bool> capWant_{false}, capCancel_{false}, capSeqOff_{false}, capSeq_{false};
+    std::string capLast_;                        // (under mx_)
     std::FILE* recF_ = nullptr;                  // (the worker's)
     std::string recPath_, recLast_;              // (recLast_: under mx_)
     uint32_t recOut_ = 0u;

@@ -55,13 +55,17 @@ def argb(c, a=255):
 # (knob whose double tap lists the choices), toggle, button (momentary), step (a SEQ pad); None: empty.
 BI = {"Snare S.Tune", "Hat S.Tune", "Clap S.Tune", "Pitch", "Key Pitch", "Freeze Pitch", "Roll Decay", "DJ Filter", "Drum Filter", "Master"}
 BUTTONS = {"Clear Lane", "Undo Lane", "Random Lane", "Ord Random", "Ord Undo", "Ord Clear", "Export MIDI", "Export Slices",
-           "Split", "Merge", "Snap To Hit", "Auto Chop", "Cut Undo", "Resample"}
+           "Split", "Merge", "Snap To Hit", "Auto Chop", "Cut Undo", "Resample", "Capture"}
 BI |= {"Pad Pitch"}
 # the player's own sounds: their names are the files found when the plugin loads, so no fixed list on the skin (the MPC
 # shows the plugin's own text; the knob runs through the 17 places)
 USER = {"User Break", "Snare Smp", "Hat Smp", "Clap Smp"}
 
 PAGES = []
+# the modules' colours; the slots' rows on a page of modules (under each module's title)
+GREEN, RED, GREY = (120, 230, 150), (255, 84, 84), (150, 160, 176)
+MOD_ROWS = [(84, 107), (212, 107), (340, 107), (468, 107)]
+MOD_Y = 44
 ER = [(0, 0), (288, 100), (393, 100), (498, 100)]   # (the slice editor's rows: top, height; SLOT_HE below)
 # the order's choices (the plugin's: "--" the loop's own slice, REST, a slice, a slice backwards)
 ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k for k in range(1, 33)]
@@ -69,7 +73,7 @@ ORD_CHOICES = ["--", "REST"] + [str(k) for k in range(1, 33)] + ["%d REV" % k fo
 DISPLAY = ["Loop Info", "Play Pos", "Play Slice", "Play Step", "Bar Step", "Slice Count", "Held Slice"] + \
           ["Wave %d" % c for c in range(1, 65)] + ["Browse Path", "Browse Info", "Browse Page", "Browse Hi"] + \
           ["Browse %d" % r for r in range(1, 11)] + ["Browse Kind %d" % r for r in range(1, 11)] + \
-          ["Zoom %d" % c for c in range(1, 97)] + ["Zoom Start", "Zoom End", "Zoom Pos", "Cut Info", "Rec Info"]
+          ["Zoom %d" % c for c in range(1, 97)] + ["Zoom Start", "Zoom End", "Zoom Pos", "Cut Info", "Rec Info", "Cap Info", "Meter L", "Meter R", "Meter GR"]
 WAVE_COLS, WAVE_LV = 64, 14
 # the wave's colours (the plugin's): the loop's own six, by where a column's energy lies (lows red, mids green, highs
 # blue, as the FM-1's RGB strip), then the slice playing (white) and the slice edited (amber)
@@ -81,12 +85,13 @@ SLICE_FLT_ROW = [("Slice Filter", "menu e vi"), ("Slice Cutoff", "knob e vi"), (
 SLICE_PAD_ROW = [("Pad Length", "menu e cy"), ("Pad Pitch", "bi e cy"), ("Pad Mode", "menu e cy"), ("Pad Decay", "knob e cy")]
 
 
-def page(fk, name, sub, cols, extra=None, qdir="Column", slots_when=None, rows=None, qlinks=None):
+def page(fk, name, sub, cols, extra=None, qdir="Column", slots_when=None, rows=None, qlinks=None, groups=None):
     """slots_when: "open", the page's slots shown only while the slice editor is open; rows: the slots' tops and height
     by row (the slice editor's are lower and shorter); qlinks: Q-Link number -> parameter, for the Q-Links turning a
-    page's pictures (a grid's cells) rather than a slot"""
-    PAGES.append(dict(fk=fk, name=name, sub=sub, cols=cols, extra=extra or [], qdir=qdir, slots_when=slots_when, rows=rows,
-                      qlinks=qlinks or {}))
+    page's pictures (a grid's cells) rather than a slot; groups: by column, the module it is (its title and colour, and
+    how tall, rows: 4 the whole column), or None: the slots drawn lower, under each module's title"""
+    PAGES.append(dict(fk=fk, name=name, sub=sub, cols=cols, extra=extra or [], qdir=qdir, slots_when=slots_when,
+                      rows=rows or (MOD_ROWS if groups else None), qlinks=qlinks or {}, groups=groups))
 
 
 def qgrid(fmt, first=1):
@@ -120,38 +125,54 @@ page(0, "CHOP", "ORDER", [[None, None, "Order On", "Ord Random"], [None, None, "
 # PADS: banks B and C as the MPC's pads, each with its slice's effect (a touch: the list); the pad playing lit, the one
 # held cyan; Q-Links on bank B
 page(0, "CHOP", "PADS", [[None] * 4] * 4, extra=["padgrid"], qlinks=qpads("FX B%02d"))
-page(0, "CHOP", "SETUP", [["User Break", "Order On", "Break Lvl", "Loop Play"], ["Slices", "Chop Sens", "Pitch", "Velocity"],
-                          ["Chop Mode", "Drum Seq", "Key Snap", "Export MIDI"], ["Chop REC", "Status", "Master", "Export Slices"]])
+# REPEAT: banks B and C as the MPC's pads, each with how it repeats its slice while held (as the FM-1's white keys): its
+# LENGTH (1/8 BEAT .. 1 BAR, or in slices) and its MODE (LOOP, PING-PONG, REVERSE, ONE SHOT); a touch: the list. Q-Links on
+# bank B's lengths
+page(0, "CHOP", "REPEAT", [[None] * 4] * 4, extra=["repgrid"], qlinks=qpads("Len B%02d"))
+page(0, "CHOP", "SETUP", [["User Break", "Break Lvl", "Pitch", "Loop Play"], ["Chop Mode", "Slices", "Chop Sens", "Key Snap"],
+                          ["Order On", "Chop REC", "Velocity", "Drum Seq"], ["Status", "Master", "Export MIDI", "Export Slices"]],
+     groups=[("THE LOOP", AMBER), ("HOW IT IS CUT", CYAN), ("HOW IT PLAYS", VIOLET), ("OUT", RED)])
 # SEQ › SEQ: the sequencer seen whole: the kick, snare, hat and clap's 16 steps (a touch sets a step), the glitch lane
 # (a touch: the list; the Q-Links turn its 16 steps), each glitch step's condition and chance; the step playing lit
 page(1, "SEQ", "SEQ", [[None, None, None, "Drum Seq"], [None, None, None, "Glitch Lane"], [None, None, None, "Glitch REC"],
                        [None, None, None, "Glitch Bank"]], extra=["seqgrid"], qlinks=qgrid("Step %d"))
 page(1, "SEQ", "GLITCH", [["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"],
                           ["Glitch REC", "Clear Lane", "Undo Lane", "Random Lane"], [None] * 4, [None] * 4],
-     extra=["bankpads"])
+     extra=["bankpads"], groups=[("GLITCHES", VIOLET), ("THE LANE", CYAN), None, None])
 # FX: the chain's four slots side by side: each one's effect, on / off and mix in the chain above (Q13-16 its type), its
 # A, B, C below
 page(1, "SEQ", "FX", [[None] + ["FX%d %s" % (k, x) for x in "ABC"] for k in range(1, 5)], extra=["fxchain"],
      qlinks={13 + k: "FX%d Type" % (k + 1) for k in range(4)})
-page(1, "SEQ", "DUB", [["Dub Time", "Dub Fdbk", "Dub Tone", "Dub Mix"], ["Filter Res", "Filter Speed", "DJ Filter", "FX Wet"],
-                       [None] * 4, [None] * 4], extra=["dubhelp"])
-page(2, "SOUND", "KICK", [["Kick Preset", "Kick Vol", "Intensity", "Terror"], ["Terror 2", "Sub Level", "Sub Pitch", "Sub Decay"],
-                          ["Sub Tone", "Punch Level", "Punch Pitch", "Punch Decay"], ["Grit Level", "Click Level", "Duck", "Drum Filter"]])
+page(1, "SEQ", "DUB", [["Dub Time", "Dub Fdbk", "Dub Tone", "Dub Mix"], ["DJ Filter", "Filter Res", "Filter Speed", "FX Wet"],
+                       [None] * 4, [None] * 4], extra=["dubhelp"], groups=[("DUB ECHO", CYAN), ("FILTER", AMBER), None, None])
+page(2, "SOUND", "KICK", [["Kick Preset", "Kick Vol", "Intensity", "Click Level"], ["Sub Level", "Sub Pitch", "Sub Decay", "Sub Tone"],
+                          ["Punch Level", "Punch Pitch", "Punch Decay", "Duck"], ["Terror", "Terror 2", "Grit Level", "Drum Filter"]],
+     groups=[("KICK", AMBER), ("SUB", VIOLET), ("PUNCH", CYAN), ("DIRT + FILTER", RED)])
 page(2, "SOUND", "DRUMS", [["Snare Preset", "Snare Level", "Snare Tune", "Snare Decay"],
                            ["Hat Preset", "Hat Level", "Hat Tune", "Hat Decay"],
-                           ["Clap Preset", "Clap Level", "Clap Tune", "Clap Decay"], ["Snare Tone", "Hat Tone", "Clap Tone", "Drums Vol"]])
-page(2, "SOUND", "MIX", [["Kick Vol", "Drums Vol", "Duck", "Duck Rel"], ["Drums Path", "Drum Filter", "Drum Flt", "Drum Seq"],
-                         ["Break Lvl", "FX Wet", "Master", "Status"], [None, None, None, None]], extra=["padmap", "resample"])
+                           ["Clap Preset", "Clap Level", "Clap Tune", "Clap Decay"], ["Snare Tone", "Hat Tone", "Clap Tone", "Drums Vol"]],
+     groups=[("SNARE", AMBER), ("HAT", CYAN), ("CLAP", VIOLET), ("TONE + BUS", GREEN)])
+# MIX: the levels, the kick's duck, the drums' bus, and the output: its meters (left, right, the limiter at work) and MASTER
+page(2, "SOUND", "MIX", [["Break Lvl", "Kick Vol", "Drums Vol", "FX Wet"], ["Duck", "Duck Rel", "Drum Seq", "Status"],
+                         ["Drums Path", "Drum Filter", "Drum Flt", None], [None, None, None, "Master"]], extra=["meters"],
+     groups=[("LEVELS", AMBER), ("DUCK", CYAN), ("DRUM BUS", GREEN), ("OUTPUT", RED)])
+# REC: CAPTURE, 1, 2 or 4 bars of what K-GLITCH plays from the next bar line, made the loop (its slices on the pads) and a
+# .wav for the MPC
+page(2, "SOUND", "REC", [[None] * 4, [None] * 4, [None] * 4, ["Capture Len", "Capture To", None, None]],
+     extra=["capture", "resample"], groups=[None, None, None, ("CAPTURE", AMBER, 2)])
 page(3, "BREAK", "PLAY", [["Break", "Sound", "Pitch", "Pitch Mode"], ["Gate", "Swing", "Key Snap", "Half Time"],
-                          ["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"], ["DJ Filter", "FX Wet", "Break Lvl", "Master"]])
-page(3, "BREAK", "GEN", [["Complexity", "Anchor", "Rolls", "Fills"], ["Phrase", "Chaos", "Math", "Chaos Rolls"],
-                         ["Chaos Seed", "Key Length", "Key Pitch", "Key Mode"], ["Key Decay", "Break", "Half Time", "Key Snap"]])
+                          ["Glitch Bank", "Glitch Amt", "Density", "Glitch Lane"], ["DJ Filter", "FX Wet", "Break Lvl", "Master"]],
+     groups=[("THE BREAK", AMBER), ("GROOVE", CYAN), ("GLITCHES", VIOLET), ("OUT", RED)])
+page(3, "BREAK", "GEN", [["Complexity", "Anchor", "Rolls", "Fills"], ["Chaos", "Math", "Chaos Rolls", "Chaos Seed"],
+                         ["Key Length", "Key Pitch", "Key Mode", "Key Decay"], ["Break", "Phrase", "Half Time", "Key Snap"]],
+     groups=[("GENERATOR", AMBER), ("CHAOS", RED), ("HELD PADS", CYAN), ("THE BREAK", GREY)])
 page(3, "BREAK", "PERFORM", [["Roll 1 Rate", "Roll 2 Rate", "Roll 3 Rate", "Roll Level"],
                              ["Roll Decay", "Rev Speed", "Half Speed", "Random Amt"],
-                             ["Freeze Len", "Freeze Pitch", "Rnd Pitch", "Gate Rate"], ["Gate Len", "Vinyl Stop", "Vinyl Spin", None]])
+                             ["Freeze Len", "Freeze Pitch", "Rnd Pitch", None], ["Gate Rate", "Gate Len", "Vinyl Stop", "Vinyl Spin"]],
+     groups=[("ROLLS", AMBER), ("MOTION", CYAN), ("FREEZE", VIOLET), ("GATE + VINYL", GREEN)])
 page(3, "BREAK", "USER", [["User Break", "Break", "Pitch", "Break Lvl"], ["Snare Smp", "Snare S.Tune", "Snare S.Fade", "Drums Vol"],
                           ["Hat Smp", "Hat S.Tune", "Hat S.Fade", None], ["Clap Smp", "Clap S.Tune", "Clap S.Fade", None]],
-     extra=["userhelp"])
+     extra=["userhelp"], groups=[("YOUR BREAK", AMBER), ("YOUR SNARE", CYAN), ("YOUR HAT", VIOLET, 3), ("YOUR CLAP", GREEN, 3)])
 
 # the glitches' colours in the sequencer, by bank (CHOP, DESTROY, BEAT); the order's (a slice of bank B, of C, reversed)
 GLITCH_COLS = [AMBER, (255, 84, 84), CYAN]
@@ -196,7 +217,15 @@ def bg(colour="0", image=""):
              ("unfocussed", o(("version", 1), ("colour", colour), ("image", image))))
 
 
+def ctype(e):
+    """an entry's component type"""
+    return dict(dict(e)["componentData"])["type"]
+
+
 def comp(actions, children, colour="0", image="", ignore=False):
+    # (every entry takes the touches in its bounds, the later on top: the focus ring, drawn only when focused, first,
+    # under the rest, as the SDK's own components)
+    children = [c for c in children if ctype(c) == "Focus"] + [c for c in children if ctype(c) != "Focus"]
     return o(("version", 2), ("actions", actions), ("backgroundData", bg(colour, image)), ("ignoreMousePresses", ignore),
              ("disableCoarseDataWheel", False), ("componentsData", children))
 
@@ -236,8 +265,9 @@ def image(path):
 
 
 def text_entry(name, text, rect, height=22, colour=MUTED, just="left verticallyCentred", weight="SemiBold", inval=None):
-    return entry(name, "Label", label("Text", style(height, colour, just, weight), "Invalid", text), rect, show="Show",
-                 inval=inval)
+    # (a Label draws nothing while its handle is invalid, a "Text" one too: bound to Parameter 0, which always exists)
+    return entry(name, "Label", label("Text", style(height, colour, just, weight), "Data", text), rect,
+                 [("Data", "Parameter 0")], show="Show", inval=inval)
 
 
 FOCUS = o(("version", 1), ("backgroundColour", "14ffffff"), ("outlineColour", argb(CYAN)), ("backgroundInset", 3.0),
@@ -261,6 +291,7 @@ GX = [23, 343, 663, 983]
 GY = [45, 196, 346, 497]
 SLOT_HE = ER[1][1]                       # the slice editor's slots: three rows under the wave
 ACCENTS = {"": AMBER, "cy": CYAN, "vi": VIOLET}
+MOD_ACC = {"cy": CYAN, "vi": VIOLET, "gr": GREEN, "rd": RED, "gy": GREY}   # (a module's knobs: its colour)
 
 
 def slot_component(kind, accent="", h=SLOT_H, text=None):
@@ -271,10 +302,9 @@ def slot_component(kind, accent="", h=SLOT_H, text=None):
     slot_img = "kg_slot%s%s.png" % ("_e" if h != 107 else "", "_" + accent if accent else "")
     tap = [action("Mouse Down", "Q-Link", "Data")]
     if kind in ("toggle", "button", "step"):
-        # (a touch on the slot is the slot's, never a button's inside it: the MPC flips the value itself, at once;
-        # ENTER too. The switch is pictures, on or off as the value is)
-        tap = [action("Mouse Down", "Toggle Switch", "Data"), action("Mouse Down", "Q-Link", "Data"),
-               action("Enter Pressed", "Toggle Switch", "Data")]
+        # (the switch is pictures, on or off as the value is, its words over them, then an invisible button over the
+        # whole slot that takes every touch: SDK 1.2's pattern; ENTER flips it too)
+        tap = [action("Mouse Down", "Q-Link", "Data"), action("Enter Pressed", "Toggle Switch", "Data")]
     ov = {"knob": "kg knob overlay", "bi": "kg knob overlay bi", "menu": "kg menu overlay"}.get(kind)
     if ov:
         tap += [action("Double Click", "Show Overlay", "Data", ov), action("Enter Pressed", "Show Overlay", "Data", ov)]
@@ -304,8 +334,25 @@ def slot_component(kind, accent="", h=SLOT_H, text=None):
         ch.append(entry("on", "Image", image("kg_step_on.png"), "4 4 270 99", inval=["IndexedEnabling/1/2/Data"]))
         ch.append(entry("name", "Label", label("Name", style(24, TEXT, "horizontallyCentred verticallyCentred", "Bold")),
                         "4 4 270 99"))
+    if kind in ("toggle", "button", "step"):
+        ch.append(hit("tap", "Data", "0 0 %d %d" % (SLOT_W, SLOT_H)))
     ch.append(entry("focus", "Focus", FOCUS, "0 0 %d %d" % (SLOT_W, SLOT_H), when="WhenFocussed"))
     return comp(tap, ch)
+
+
+HITS = set()   # the invisible buttons' sizes: a transparent picture each, exactly that size
+MODS = {}      # the modules' cards: colour and height
+
+
+def hit(name, handle, rect, bid=1, n=1, inval=None):
+    """an invisible button (a transparent picture of its own size): placed last, over pictures and words, it takes
+    the touches for them all"""
+    w, h = (int(v) for v in rect.split()[2:])
+    HITS.add((w, h))
+    img = "kg_hit_%dx%d.png" % (w, h)
+    return entry(name, "Button", o(("version", 2), ("onImage", img), ("offImage", img), ("buttonId", bid),
+                                   ("numButtonsInGroup", n), ("handleName", handle), ("gestureBehaviour", "Instant")),
+                 rect, inval=inval)
 
 
 # ------------------------------------------------------------------------------------------------ pictures --
@@ -655,6 +702,99 @@ def cell_png(path, w, h, col):
     down(im, (w, h)).save(path, optimize=True)
 
 
+def module_png(path, w, h, col):
+    """a module of the plate: marked off by a groove, its title on a strip of its colour"""
+    s = 2
+    W, H = w * s, h * s
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    rr(d, [0, 0, W - 1, H - 1], 14 * s, fill=(0, 0, 0, 46))
+    rr(d, [3 * s, 3 * s, W - 4 * s, 38 * s], 11 * s, fill=col + (34,))
+    d.line([16 * s, 4 * s, W - 16 * s, 4 * s], fill=col + (230,), width=3 * s)
+    groove(d, [s, s, W - 3 * s, H - 3 * s], 14 * s, s)
+    d.line([12 * s, 39 * s, W - 12 * s, 39 * s], fill=GROOVE_D + (255,), width=s)
+    d.line([12 * s, 40 * s, W - 12 * s, 40 * s], fill=GROOVE_L + (110,), width=s)
+    down(im, (w, h)).save(path, optimize=True)
+
+
+def meter_strip(path, w, h, frames, cols, from_top=False):
+    """a meter of LED segments, frames - 1 of them: frame f lights f (from the bottom, or from the top)"""
+    n = frames - 1
+    sh = h / n
+    im = Image.new("RGBA", (w, h * frames), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    for f in range(frames):
+        for i in range(n):                    # (i: 0 the bottom segment)
+            y1 = f * h + h - i * sh
+            if from_top:
+                y1 = f * h + (i + 1) * sh
+            lit = i < f
+            c = cols(i)
+            fill = c + (255,) if lit else mix(c, (24, 28, 34), 0.82) + (255,)
+            d.rounded_rectangle([2, int(y1 - sh + 2), w - 3, int(y1 - 1)], 2, fill=fill)
+    im.save(path, optimize=True)
+
+
+def browser_images(out):
+    """SDK 1.2: the tile in the MPC's Sounds mode (270 x 110, the name in it, corners rounded 4 px) and the TRACK EDIT
+    icon (64 x 64, a circle on nothing, a white arrow to the right): the wave in the loop's colours, the name"""
+    import random
+    rnd = random.Random(7)
+    s = SS
+    W, H = 270 * s, 110 * s
+    im = vgrad(W, H, (24, 30, 39), (9, 11, 15))
+    d = ImageDraw.Draw(im, "RGBA")
+    n, x0 = 46, 10 * s                     # (a loop's wave: its columns coloured by where their energy lies)
+    cw = (W - 2 * x0) / n
+    for c in range(n):
+        lv = (0.35 + 0.65 * rnd.random()) * (1.0 if c % 6 == 0 else 0.55 + 0.35 * rnd.random())
+        hgt = lv * 34 * s
+        col = HUES[(c // 6) % len(HUES)]
+        cx = x0 + c * cw
+        d.rectangle([cx + s, 74 * s - hgt, cx + cw - s, 74 * s + hgt * 0.8], fill=col + (120,))
+    for k in range(1, 8):                   # (its slices' cuts)
+        x = x0 + k * 6 * cw
+        d.line([x, 34 * s, x, 104 * s], fill=AMBER + (170,), width=s)
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).rectangle([0, 0, W, 54 * s], fill=(8, 10, 14, 150))
+    im = Image.alpha_composite(im.convert("RGBA"), shade)
+    d = ImageDraw.Draw(im)
+    f = font(36 * s)
+    parts = (("K", (236, 241, 247)), ("-", AMBER), ("GLITCH", (236, 241, 247)))
+    tw = sum(d.textlength(t, font=f) for t, _ in parts) + 3 * s
+    x = (W - tw) / 2
+    for t, col in parts:
+        d.text((x, 30 * s + 2 * s), t, font=f, fill=(0, 0, 0, 210), anchor="lm")
+        d.text((x, 30 * s), t, font=f, fill=col + (255,), anchor="lm")
+        x += d.textlength(t, font=f) + 1.5 * s
+    mask = Image.new("L", (W, H), 0)
+    rr(ImageDraw.Draw(mask), [0, 0, W - 1, H - 1], 4 * s, fill=255)
+    im.putalpha(ImageChops.multiply(im.getchannel("A"), mask))
+    bi = out / "browser_images"
+    bi.mkdir(exist_ok=True)
+    down(im, (270, 110)).save(bi / "soundsmode.png", optimize=True)
+    # the icon: the same wave in a ring of amber, the arrow over it
+    S = 64 * s
+    ic = vgrad(S, S, (44, 52, 66), (16, 19, 25)).convert("RGBA")
+    d = ImageDraw.Draw(ic, "RGBA")
+    for c in range(12):
+        cx = 10 * s + c * 3.7 * s
+        hgt = (0.4 + 0.6 * rnd.random()) * 14 * s
+        d.rectangle([cx, 32 * s - hgt, cx + 2.6 * s, 32 * s + hgt], fill=HUES[c // 2 % len(HUES)] + (150,))
+    d.ellipse([s, s, S - s, S - s], outline=AMBER + (255,), width=3 * s)
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    arrow = [(24 * s, 18 * s), (44 * s, 32 * s), (24 * s, 46 * s)]
+    ImageDraw.Draw(glow).polygon(arrow, fill=(0, 0, 0, 200))
+    from PIL import ImageFilter
+    glow = glow.filter(ImageFilter.GaussianBlur(3 * s))
+    ic = Image.alpha_composite(ic, glow)
+    ImageDraw.Draw(ic).polygon(arrow, fill=(255, 255, 255, 255))
+    m = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(m).ellipse([0, 0, S - 1, S - 1], fill=255)
+    ic.putalpha(m)
+    down(ic, (64, 64)).save(bi / "trackedit.png", optimize=True)
+
+
 def plate_png(path, w, h):
     """a section of the plate marked off by a groove (the slice editor's)"""
     s = 2
@@ -856,7 +996,10 @@ def main():
     knob_strip(out / "kg_knob_cy.png", CYAN)
     knob_strip(out / "kg_knob_vi.png", VIOLET)
     slot_png(out / "kg_slot.png", AMBER)
-    slot_png(out / "kg_slot_cy.png", CYAN)
+    for acc, col in MOD_ACC.items():
+        if acc not in ("cy", "vi"):
+            knob_strip(out / ("kg_knob_%s.png" % acc), col)
+        slot_png(out / ("kg_slot_%s.png" % acc), col)
     for acc, col in ACCENTS.items():
         slot_png(out / ("kg_slot_e%s.png" % ("_" + acc if acc else "")), col, SLOT_HE)
     face_png(out / "kg_face.png")
@@ -868,9 +1011,17 @@ def main():
     header_png(out / "kg_header.png")
     status_png(out / "kg_status.png")
     panel_png(out / "kg_panel2.png", 598, 559)
-    panel_png(out / "kg_panel_row.png", 598, 107)
+    panel_png(out / "kg_panel_row.png", 614, 128)
     panel_png(out / "kg_panel_slot.png", 278, 107)
     panel_png(out / "kg_panel_rec.png", 278, 257)
+    panel_png(out / "kg_panel_cap.png", 930, 559)
+    meter_strip(out / "kg_meter.png", 40, 312, 25, lambda i: GREEN if i < 16 else AMBER if i < 21 else RED)
+    meter_strip(out / "kg_meter_gr.png", 40, 312, 25, lambda i: VIOLET, from_top=True)
+    button(out / "kg_cap_off.png", 400, 110, False, r=16)
+    led = Image.new("RGBA", (18 * SS, 18 * SS), (0, 0, 0, 0))
+    ImageDraw.Draw(led).ellipse([0, 0, 18 * SS - 1, 18 * SS - 1], fill=CYAN + (90,))
+    ImageDraw.Draw(led).ellipse([4 * SS, 4 * SS, 14 * SS, 14 * SS], fill=CYAN + (255,))
+    down(led, (18, 18)).save(out / "kg_arm_led.png", optimize=True)
     button(out / "kg_rec_off.png", 242, 72, False, r=12)
     led = Image.new("RGBA", (18 * SS, 18 * SS), (0, 0, 0, 0))
     ImageDraw.Draw(led).ellipse([0, 0, 18 * SS - 1, 18 * SS - 1], fill=(255, 60, 50, 90))
@@ -912,7 +1063,8 @@ def main():
     for nm in slot_buttons:
         defs.append(("kg button " + nm.lower(), slot_component("button", text=nm.upper())))
     for k in ("knob", "bi", "menu"):
-        defs.append(("kg %s cy" % k, slot_component(k, "cy")))
+        for acc in MOD_ACC:
+            defs.append(("kg %s %s" % (k, acc), slot_component(k, acc)))
         for acc in ACCENTS:
             defs.append(("kg %s e%s" % (k, " " + acc if acc else ""), slot_component(k, acc, SLOT_HE)))
     defs.append(("kg chip", chip_component()))
@@ -956,6 +1108,16 @@ def main():
         for ex in pg["extra"]:
             if ex.split(":")[0] in BEHIND:
                 ch += extra_panel(ex, pidx)
+        for c, g in enumerate(pg["groups"] or []):
+            if g:                              # a module: its card (a coloured strip at the top), its title
+                n = g[2] if len(g) > 2 else 4
+                h = MOD_ROWS[n - 1][0] + MOD_ROWS[n - 1][1] + 8 - MOD_Y
+                key = "%02x%02x%02x_%d" % (g[1] + (h,))
+                MODS[key] = (g[1], h)
+                ch.append(entry("module", "Image", image("kg_mod_%s.png" % key), "%d %d %d %d" % (GX[c] - 8, MOD_Y,
+                                                                                             SLOT_W + 16, h)))
+                ch.append(text_entry("module", g[0], "%d %d %d 30" % (GX[c] + 10, MOD_Y + 6, SLOT_W - 20), 21,
+                                     argb(mix(g[1], (255, 255, 255), 0.25)), weight="Bold"))
         q = {("Q-Link %d" % n): -1 for n in range(1, 17)}
         for c, col in enumerate(pg["cols"]):
             for r, ctl in enumerate(col):
@@ -966,6 +1128,9 @@ def main():
                 k = kind_of(name, widget)
                 if k == "button":
                     k = "button " + name.lower()
+                g = (pg["groups"] or [None] * 4)[c]
+                if g and k in ("knob", "bi", "menu") and g[1] != AMBER:
+                    k += " " + [a for a, v in MOD_ACC.items() if v == g[1]][0]
                 y, hh = pg["rows"][r] if pg["rows"] else (GY[r], SLOT_H)
                 ch.append(entry(name, "kg " + k, o(("version", 1), ("handleName", "Data")),
                                 "%d %d %d %d" % (GX[c], y, SLOT_W, hh), [("Data", "Parameter %d" % i)],
@@ -992,6 +1157,8 @@ def main():
     for p in info["params"]:
         if p["name"].startswith("Ord ") and p["name"][4:].isdigit():
             repl.append(o(("key", "Parameter %d" % p["index"]), ("value", ORD_CHOICES)))
+        elif p["kind"] == "int" and p["index"] in RADIO_N:
+            repl.append(o(("key", "Parameter %d" % p["index"]), ("value", [str(v) for v in range(RADIO_N[p["index"]])])))
         elif p["kind"] in ("choice", "bool") and p["choices"] and p["name"] not in USER and p["name"] not in DISPLAY:
             repl.append(o(("key", "Parameter %d" % p["index"]), ("value", p["choices"])))
     tui = o(("pageData", o(("version", 1),
@@ -1000,6 +1167,11 @@ def main():
                            ("replacementStrings", repl),
                            ("info", o(("version", 1), ("type", "CompleteDescription"))),
                            ("tabs", tabs))))
+    browser_images(out)
+    for key, (col, h) in sorted(MODS.items()):
+        module_png(out / ("kg_mod_%s.png" % key), SLOT_W + 16, h, col)
+    for w, h in sorted(HITS):                # the invisible buttons' pictures: transparent, each its button's size
+        Image.new("RGBA", (w, h), (0, 0, 0, 0)).save(out / ("kg_hit_%dx%d.png" % (w, h)), optimize=True)
     (out / "TUI.json").write_text(dump(tui) + "\n")
     text = (out / "TUI.json").read_text()   # (the pictures only stamped into others: not shipped)
     for f in out.glob("kg_*.png"):
@@ -1060,8 +1232,12 @@ def when(n, steps, param):
     return ["IndexedEnabling/%d/%d/Parameter %d" % (n, steps, param)]
 
 
+RADIO_N = {}   # an int parameter set by a group of buttons: its steps (the MPC needs them as replacementStrings)
+
+
 def radio(name, on_img, off_img, bid, n, param, rect, inval=None):
     """a touchable button, one of a group setting a parameter to its number"""
+    RADIO_N[param] = max(RADIO_N.get(param, 0), n)
     return entry(name, "Button", o(("version", 2), ("onImage", on_img), ("offImage", off_img), ("buttonId", bid),
                                    ("numButtonsInGroup", n), ("handleName", "Parameter %d" % param),
                                    ("gestureBehaviour", "Instant")), rect, inval=inval)
@@ -1212,15 +1388,17 @@ def extra_panel(kind, pidx):
         return order_grid(pidx)
     if kind == "padgrid":
         return pad_grid(pidx)
+    if kind == "repgrid":
+        return rep_grid(pidx)
     if kind == "seqgrid":
         return seq_grid(pidx)
     if kind == "fxchain":
         return fx_chain(pidx)
     if kind == "userhelp":                     # (the slots' last row, under the hat and the clap)
-        ch.append(entry("panel", "Image", image("kg_panel_row.png"), "663 497 598 107"))
-        ch.append(text_entry("u1", "YOUR .WAV: K-GLITCH/BREAKS, K-GLITCH/SAMPLES", "682 505 570 30", 17, CYA_T, weight="Bold"))
-        ch.append(text_entry("u2", "AT THE DRIVE'S ROOT, 16 EACH. TEMPO IN THE NAME:", "682 536 570 28", 16, TEXT))
-        ch.append(text_entry("u3", "\"AMEN 172.WAV\". NEW FILES: LOAD THE PLUGIN AGAIN", "682 564 570 28", 16, TEXT))
+        ch.append(entry("panel", "Image", image("kg_panel_row.png"), "655 468 614 128"))
+        ch.append(text_entry("u1", "YOUR .WAV: K-GLITCH/BREAKS, K-GLITCH/SAMPLES", "678 478 570 32", 19, CYA_T, weight="Bold"))
+        ch.append(text_entry("u2", "AT THE DRIVE'S ROOT, 16 EACH. TEMPO IN THE NAME:", "678 514 570 32", 18, TEXT))
+        ch.append(text_entry("u3", "\"AMEN 172.WAV\". NEW FILES: LOAD THE PLUGIN AGAIN", "678 548 570 32", 18, TEXT))
     elif kind == "dubhelp":
         ch.append(entry("panel", "Image", image("kg_panel2.png"), "663 45 598 559"))
         ch.append(text_entry("title", "DUB AND FILTER PADS", "690 60 540 40", 28, AMB_T, weight="Bold"))
@@ -1243,20 +1421,62 @@ def extra_panel(kind, pidx):
                 ch.append(text_entry("fx", names[b * 16 + n + 1], "%d %d 124 60" % (x + 6, y + 36), 17, TEXT,
                                      "horizontallyCentred verticallyCentred", "Bold", inval=inv))
     elif kind == "resample":                     # RESAMPLE: K-GLITCH's output into a .wav (a press: REC, again: STOP)
-        ch.append(entry("panel", "Image", image("kg_panel_rec.png"), "983 196 278 257"))
-        ch.append(text_entry("t", "RESAMPLE", "1001 206 242 30", 17, FAINT, weight="Bold"))
-        ch.append(push("rec", pidx("Resample"), "1001 240 242 72", "kg_rec_off.png", "REC / STOP", 22))
-        ch.append(entry("lit", "Image", image("kg_rec_led.png"), "1225 211 18 18",       # (lit while it records)
+        ch.append(entry("panel", "Image", image("kg_panel_rec.png"), "983 346 278 257"))
+        ch.append(text_entry("t", "RESAMPLE: ANY LENGTH", "1001 354 242 30", 19, AMB_T, weight="Bold"))
+        ch.append(push("rec", pidx("Resample"), "1001 388 242 72", "kg_rec_off.png", "REC / STOP", 22))
+        ch.append(entry("lit", "Image", image("kg_rec_led.png"), "1225 361 18 18",       # (lit while it records)
                         inval=["RangedEnabling/1/989/1000/Parameter %d" % pidx("Rec Info")]))
         ch.append(entry("info", "Label", label("Value", style(17, AMB_T, "horizontallyCentred verticallyCentred", "Bold",
                                                          case="Original"), "Parameter %d" % pidx("Rec Info")),
-                        "993 322 258 40"))
-        ch.append(text_entry("h1", "WHAT K-GLITCH PLAYS, 24-BIT", "993 368 258 26", 13, MUTED,
+                        "993 466 258 40"))
+        ch.append(text_entry("h1", "WHAT K-GLITCH PLAYS, 24-BIT", "993 510 258 26", 15, MUTED,
                              "horizontallyCentred verticallyCentred"))
-        ch.append(text_entry("h2", "K-GLITCH/EXPORTS/RESAMPLE", "993 394 258 26", 13, MUTED,
+        ch.append(text_entry("h2", "K-GLITCH/EXPORTS/RESAMPLE", "993 536 258 26", 15, MUTED,
                              "horizontallyCentred verticallyCentred"))
-        ch.append(text_entry("h3", "THEN LOAD IT: F1 > SAMPLE", "993 420 258 26", 13, MUTED,
+        ch.append(text_entry("h3", "THEN LOAD IT: F1 > SAMPLE", "993 562 258 26", 15, MUTED,
                              "horizontallyCentred verticallyCentred"))
+    elif kind == "capture":                      # CAPTURE: a press arms it, the take from the next bar line
+        ci = pidx("Cap Info")
+        ch.append(entry("panel", "Image", image("kg_panel_cap.png"), "13 45 930 559"))
+        ch.append(text_entry("t", "CAPTURE", "40 58 400 44", 30, AMB_T, weight="Bold"))
+        ch.append(text_entry("s", "WHAT K-GLITCH PLAYS, RECORDED IN TIME, BECOMES YOUR LOOP", "40 100 880 30", 17, TEXT))
+        ch.append(push("cap", pidx("Capture"), "40 146 400 110", "kg_cap_off.png", "CAPTURE", 36))
+        ch.append(entry("rec", "Image", image("kg_rec_led.png"), "441 192 18 18",          # (red while it records)
+                        inval=["RangedEnabling/1/299/1000/Parameter %d" % ci]))
+        ch.append(entry("arm", "Image", image("kg_arm_led.png"), "441 192 18 18",          # (cyan while armed)
+                        inval=["RangedEnabling/300/300/1000/Parameter %d" % ci]))
+        ch.append(entry("info", "Label", label("Value", style(26, AMB_T, "horizontallyCentred verticallyCentred", "Bold",
+                                                         case="Original"), "Parameter %d" % ci), "460 146 460 110"))
+        lines = [("1", "CAPTURE LEN: 1, 2 OR 4 BARS.  CAPTURE TO: THE LOOP + A .WAV, OR THE .WAV ONLY"),
+                 ("2", "PRESS CAPTURE: THE TAKE STARTS ON THE MPC'S NEXT BAR (MPC STOPPED: AT ONCE)"),
+                 ("3", "PLAY: THE PADS AND THEIR REPEATS, THE GLITCHES, THE FX. ALL OF IT IS RECORDED"),
+                 ("4", "THEN IT IS THE LOOP: CUT ON THE GRID, ITS SLICES ON PADS B AND C, TO PLAY AGAIN"),
+                 ("", "(DRUM SEQ TURNS OFF: THE KICK AND THE DRUMS ARE IN THE TAKE)"),
+                 ("5", "THE .WAV: K-GLITCH/EXPORTS/CAPTURE, TO LOAD IN THE MPC FOR THE SONG")]
+        for i, (n, txt) in enumerate(lines):
+            y = 286 + 44 * i
+            if n:
+                ch.append(text_entry("n", n, "40 %d 30 36" % y, 22, AMB_T, weight="Bold"))
+            ch.append(text_entry("l", txt, "78 %d 850 36" % y, 18, TEXT if n else MUTED))
+        ch.append(text_entry("x", "PRESS AGAIN WHILE ARMED OR RECORDING: CANCELLED.  ANY LENGTH: RESAMPLE, ON THE RIGHT",
+                             "40 556 880 30", 13, FAINT, weight="Bold"))
+    elif kind == "meters":                       # MIX: the output's peaks, left and right; the limiter's reduction
+        top, mh = 96, 312
+        for nm, x, img, t in (("l", 1001, "kg_meter.png", "L"), ("r", 1047, "kg_meter.png", "R"),
+                              ("gr", 1173, "kg_meter_gr.png", "LIMIT")):
+            ch.append(strip_entry(nm, img, 25, "Parameter %d" % pidx({"l": "Meter L", "r": "Meter R", "gr": "Meter GR"}[nm]),
+                                  "%d %d 40 %d" % (x, top, mh)))
+            ch.append(text_entry(nm + "t", t, "%d %d %d 26" % (x - 20 if t == "LIMIT" else x, top + mh + 6,
+                                                                80 if t == "LIMIT" else 40), 17, MUTED,
+                                 "horizontallyCentred verticallyCentred", "Bold"))
+        for db in (0, -6, -12, -24, -36):          # (the scale: 2 dB a segment, 0 dBFS at the top)
+            y = top + mh * (24 - (db + 48) // 2) // 24
+            ch.append(text_entry("db", str(db), "1091 %d 40 20" % (y - 4), 14, FAINT,
+                                 "horizontallyCentred verticallyCentred", "Bold"))
+        for gr in (0, 3, 6, 12):                   # (the limiter's: 0.5 dB a segment, from the top)
+            y = top + mh * (gr * 2) // 24
+            ch.append(text_entry("gr", "-%d" % gr if gr else "0", "1217 %d 40 20" % (y - 4 if gr else y), 14, FAINT,
+                                 "horizontallyCentred verticallyCentred", "Bold"))
     elif kind == "padmap":
         ch.append(entry("panel", "Image", image("kg_panel_slot.png"), "983 45 278 107"))
         ch.append(text_entry("t", "SLICE PADS: F1 > PADS", "1000 60 250 76", 20, AMB_T, weight="Bold"))
@@ -1270,21 +1490,29 @@ PW, PH, PPX, PPY, PY0 = 142, 120, 152, 130, 84
 SX0, SPITCH, SCW = 120, 70, 64
 SROWS = [(80, 48), (134, 48), (188, 48), (242, 48)]          # the drums' lanes: top, height
 SG, SC, SH = (300, 58), (366, 40), (412, 40)                  # the glitch lane, its conditions, its chances
+RLH, RMH = 82, 34                                             # REPEAT: a pad's LENGTH (above), its MODE (below)
+# REPEAT's LENGTH list (the plugin's REP_LEN): 11 in beats, then 11 in slices; its MODE's: LOOP, PING-PONG, REVERSE, ONE SHOT
+REP_LEN_KIND = ["beat"] * 11 + ["slice"] * 11
+REP_MODE_COLS = [(64, 74, 88), CYAN, VIOLET, (150, 160, 176)]
 PAD_FX_COLS = [None, CYAN, CYAN, CYAN, CYAN, (255, 84, 84), (255, 84, 84), AMBER, AMBER, VIOLET, VIOLET,
                (120, 230, 150), (120, 230, 150), (120, 230, 150), (120, 230, 150), (150, 160, 176), (150, 160, 176),
                (255, 255, 255)]
 
 
-def cell_comp(img, frames, w, h, text_h, colour=TEXT, overlay="kg menu overlay"):
-    """a grid's cell: a picture following its parameter, its value; a touch lists the choices (or turns it)"""
+def cell_comp(img, frames, w, h, text_h, colour=TEXT, overlay="kg menu overlay", name_h=0, vy=0):
+    """a grid's cell: a picture following its parameter, its value; a touch lists the choices (or turns it); name_h:
+    the parameter's name drawn small in its top left corner (inside the component, so it takes no touch of its own)"""
     tap = [action("Mouse Down", "Show Overlay", "Data", overlay), action("Enter Pressed", "Show Overlay", "Data", overlay)]
     ch = []
     if frames:
         ch.append(strip_entry("bg", img, frames, "Data", "0 0 %d %d" % (w, h)))
     else:
         ch.append(entry("bg", "Image", image(img), "0 0 %d %d" % (w, h)))
+    if name_h:
+        ch.append(entry("name", "Label", label("Name", style(name_h, MUTED, weight="Bold")),
+                        "12 6 %d %d" % (w - 24, name_h + 6)))
     ch.append(entry("value", "Label", label("Value", style(text_h, colour, "horizontallyCentred verticallyCentred", "Bold",
-                                                           case="Original")), "2 0 %d %d" % (w - 4, h)))
+                                                           case="Original")), "2 %d %d %d" % (vy, w - 4, h - vy)))
     ch.append(entry("focus", "Focus", FOCUS, "0 0 %d %d" % (w, h), when="WhenFocussed"))
     return comp(tap, ch)
 
@@ -1294,7 +1522,9 @@ def grid_defs():
             ("kg gcell", cell_comp("kg_gcell.png", 49, SCW, SG[1], 11)),
             ("kg cond", cell_comp("kg_cond.png", 14, SCW, SC[1], 12, SILK)),
             ("kg chance", cell_comp("kg_chance.png", 16, SCW, SH[1], 12, SILK)),
-            ("kg pcell", cell_comp("kg_padfx.png", 18, PW, PH, 18)),
+            ("kg pcell", cell_comp("kg_padfx.png", 18, PW, PH, 20, name_h=16, vy=16)),
+            ("kg rlen", cell_comp("kg_rlen.png", len(REP_LEN_KIND), PW, RLH, 21, name_h=15, vy=14)),
+            ("kg rmode", cell_comp("kg_rmode.png", len(REP_MODE_COLS), PW, RMH, 14)),
             ("kg chip type", chip_component("TYPE", w=278)),
             ("kg chip mix", chip_component("MIX", "kg knob overlay", w=278))]
 
@@ -1348,8 +1578,30 @@ def pad_grid(pidx):
             ch.append(entry("held", "Image", image("kg_pad_held.png"), "%d %d %d %d" % (x - 5, y - 5, PW + 10, PH + 10),
                             inval=when(k, 33, hp)))
             ch.append(at("kg pcell", "FX %s%02d" % (bank, n), "%d %d %d %d" % (x, y, PW, PH), pidx))
-            ch.append(text_entry("n", "%s%02d" % (bank, n), "%d %d 60 24" % (x + 12, y + 12), 14, MUTED, weight="Bold"))
     ch.append(text_entry("tip", "TOUCH A PAD: ITS EFFECT.  HOLD IT: EDITED ON F1 > LOOP", "640 46 617 34", 13, FAINT,
+                         "right verticallyCentred", "Bold"))
+    return ch
+
+
+def rep_grid(pidx):
+    """banks B and C as the MPC's pads: each one's LENGTH (above; a touch: the list) and MODE (below), lit while it
+    sounds, cyan while held"""
+    ps, hp = pidx("Play Slice"), pidx("Held Slice")
+    ch = []
+    for b, bank in enumerate("BC"):
+        x0 = 23 + b * 634
+        ch.append(text_entry("t", "BANK %s  ·  HOLD A PAD: IT REPEATS" % bank, "%d 46 400 34" % x0, 19,
+                             AMB_T if b == 0 else CYA_T, weight="Bold"))
+        for n in range(1, 17):
+            k = b * 16 + n
+            x, y = x0 + PPX * ((n - 1) % 4), PY0 + PPY * (3 - (n - 1) // 4)
+            ch.append(entry("lit", "Image", image("kg_pad_lit.png"), "%d %d %d %d" % (x - 5, y - 5, PW + 10, PH + 10),
+                            inval=when(k, 33, ps)))
+            ch.append(entry("held", "Image", image("kg_pad_held.png"), "%d %d %d %d" % (x - 5, y - 5, PW + 10, PH + 10),
+                            inval=when(k, 33, hp)))
+            ch.append(at("kg rlen", "Len %s%02d" % (bank, n), "%d %d %d %d" % (x, y, PW, RLH), pidx))
+            ch.append(at("kg rmode", "Mode %s%02d" % (bank, n), "%d %d %d %d" % (x, y + PH - RMH, PW, RMH), pidx))
+    ch.append(text_entry("tip", "LENGTH ABOVE, MODE BELOW: TOUCH = LIST.  Q-LINKS: BANK B", "640 46 617 34", 13, FAINT,
                          "right verticallyCentred", "Bold"))
     return ch
 
@@ -1458,6 +1710,15 @@ def grid_pngs(out):
             rr(d, [10 * SS, 6 * SS, (PW - 10) * SS, 18 * SS], 6 * SS, fill=c + (60,))
         pads.paste(down(im, (PW, PH)), (0, f * PH))
     pads.save(out / "kg_padfx.png", optimize=True)
+    rl = Image.new("RGBA", (PW, RLH * len(REP_LEN_KIND)), (0, 0, 0, 0))
+    for f, kind in enumerate(REP_LEN_KIND):    # REPEAT: a pad's top; in beats, its strip of light amber
+        im = rubber(PW, RLH, False, r=12, inset=3)
+        c = AMBER if kind == "beat" else (150, 160, 176)
+        d = ImageDraw.Draw(im)
+        rr(d, [14 * SS, (RLH - 12) * SS, (PW - 14) * SS, (RLH - 9) * SS], 2 * SS, fill=c + (255,))
+        rl.paste(down(im, (PW, RLH)), (0, f * RLH))
+    rl.save(out / "kg_rlen.png", optimize=True)
+    strip(out / "kg_rmode.png", PW, RMH, REP_MODE_COLS, r=9)
 
     def glow(path, w, h, col, r, a=90):
         im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))

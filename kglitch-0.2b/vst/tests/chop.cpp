@@ -411,6 +411,65 @@ int main(int argc, char** argv)
         render(0.1, [] {});
     }
 
+    // 7b. REPEAT: each pad's LENGTH and MODE, the slice editor's PAD LENGTH / PAD MODE the same; a beat length repeats on
+    //     the tempo (1/2 BEAT at 170 BPM: every 7782 samples), whatever the slice's own length
+    {
+        int len5 = P("Len B05"), mode5 = P("Mode B05"), edit = P("Edit Slice"), slLen = P("Pad Length"), slMode = P("Pad Mode");
+        setChoice(len5, 7, 22);                    // (REPEAT's list: 1/8 .. 1 BAR in beats, then in slices)
+        render(0.1, [] {});
+        check(D(len5) == "1 BEAT", "REPEAT Len B05: " + D(len5));
+        setChoice(edit, 5, 33);
+        render(0.1, [] {});
+        check(D(slLen) == "1 BEAT", "the editor on slice 5 shows the same PAD LENGTH (" + D(slLen) + ")");
+        setChoice(slLen, 2, 22);                   // (the editor's: slices first, then beats)
+        setChoice(slMode, 2, 4);
+        render(0.1, [] {});
+        check(D(len5) == D(slLen) && D(mode5) == D(slMode), "and back: Len B05 " + D(len5) + ", Mode B05 " + D(mode5));
+        setChoice(mode5, 0, 4);
+        fx->setParameter(fx, edit, 0.0f);
+        auto corr = [](const std::vector<float>& x, size_t a, size_t z, size_t lag) {   // (of the envelopes, 3.3 ms a point)
+            std::vector<double> e;
+            for (size_t i = a; i + 441 < z + lag; i += 147) {
+                double q = 0;
+                for (size_t j = i; j < i + 441; ++j) q += (double)x[j] * x[j];
+                e.push_back(std::sqrt(q / 441));
+            }
+            size_t L = (size_t)std::lround(lag / 147.0), N = e.size() - L;
+            double ma = 0, mb = 0, xy = 0, xx = 0, yy = 0;
+            for (size_t i = 0; i < N; ++i) { ma += e[i]; mb += e[i + L]; }
+            ma /= N, mb /= N;
+            for (size_t i = 0; i < N; ++i) {
+                xy += (e[i] - ma) * (e[i + L] - mb); xx += (e[i] - ma) * (e[i] - ma); yy += (e[i + L] - mb) * (e[i + L] - mb);
+            }
+            return xx > 0 && yy > 0 ? xy / std::sqrt(xx * yy) : 0.0;
+        };
+        int lplay = P("Loop Play");
+        setChoice(lplay, 1, 3);                    // (PADS ONLY: the pad alone, no loop under it)
+        setChoice(len5, 4, 22);                    // 1/2 BEAT
+        render(0.1, [] {});
+        std::vector<float> half = render(2.2, [] {}, 53 + 4, 0.2, 600);
+        setChoice(len5, 10, 22);                   // 1 BAR
+        render(0.1, [] {});
+        std::vector<float> bar = render(2.2, [] {}, 53 + 4, 0.2, 600);
+        size_t a0 = 44100 / 2, z0 = a0 + 30000;
+        double ch = corr(half, a0, z0, 7782), cb = corr(bar, a0, z0, 7782);
+        std::printf("      REPEAT 1/2 BEAT: the sound again a half beat on %.3f (1 BAR: %.3f)\n", ch, cb);
+        check(D(len5) == "1 BAR" && ch > 0.9 && cb < ch - 0.2, "a held pad on 1/2 BEAT repeats every half beat");
+        setChoice(lplay, 0, 3);
+        setChoice(len5, 14, 22);                   // (back to 1 SLICE)
+        render(0.1, [] {});
+    }
+
+    // 7c. MIX's meters: the output's peaks while the loop plays, nothing once it is quiet
+    {
+        int ml = P("Meter L"), mr = P("Meter R"), gr = P("Meter GR");
+        float hi = 0.0f, hiR = 0.0f;
+        render(1.0, [&] { hi = std::max(hi, fx->getParameter(fx, ml)); hiR = std::max(hiR, fx->getParameter(fx, mr)); });
+        std::printf("      meters: L %.2f R %.2f, limiter %s\n", hi, hiR, D(gr).c_str());
+        check(hi > 0.5f && hiR > 0.5f, "the meters show the loop playing");
+        check(fx->dispatcher(fx, effCanBeAutomated, ml, 0, nullptr, 0.0f) == 0, "and are never automated");
+    }
+
     // 8. the SAMPLE page: the drive browsed, a loop and a clap loaded from it; the exports; LOOP PLAY; the velocity;
     //    the places loaded again with the project
     {
@@ -582,6 +641,46 @@ int main(int argc, char** argv)
               "a project loaded: its places again (" + D(ub) + ", " + D(clapS) + ")");
         render(0.3, [] {});
         check(D(P("Loop Info")).find("172.0 BPM") == 0, "and its loop plays: " + D(P("Loop Info")));
+
+        // CAPTURE: the MPC stopped, a take at once: 1 BAR at 170 BPM, 62259 frames to the frame, the loop on the GRID
+        {
+            int cap = P("Capture"), capLen = P("Capture Len"), capTo = P("Capture To"), cinfo = P("Cap Info"),
+                loop = P("Loop Info"), cmode = P("Chop Mode");
+            setChoice(capLen, 0, 3);
+            setChoice(capTo, 0, 2);
+            ti.flags = kVstTempoValid;             // (the MPC stopped again: render() left it playing)
+            check(D(cinfo) == "PRESS CAPTURE", "CAPTURE: " + D(cinfo));
+            VstMidiEvent e{};
+            e.type = kVstMidiType;
+            e.byteSize = sizeof e;
+            e.midiData[0] = (char)0x90;
+            e.midiData[1] = (char)(53 + 4);
+            e.midiData[2] = (char)110;
+            VstEvents ev{};
+            ev.numEvents = 1;
+            ev.events[0] = (VstEvent*)&e;
+            fx->dispatcher(fx, effProcessEvents, 0, 0, &ev, 0.0f);   // (pad B05 held through the take)
+            fx->setParameter(fx, cap, 1.0f);
+            bool armed = false, recd = false;
+            CHECKU(until([&] { armed |= D(cinfo).compare(0, 5, "ARMED") == 0; recd |= D(cinfo).compare(0, 4, "REC ") == 0;
+                               return D(cinfo).find("THE LOOP") != std::string::npos; }, 6.0),
+                   "CAPTURE ended: " + D(cinfo));
+            e.midiData[0] = (char)0x80;
+            e.midiData[2] = 0;
+            fx->dispatcher(fx, effProcessEvents, 0, 0, &ev, 0.0f);
+            check(recd, "CAPTURE showed the bar it records");
+            std::ifstream cf(root + "/K-GLITCH/Exports/Capture/CAP 01 - 170 BPM.wav", std::ios::binary);
+            std::vector<uint8_t> w((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+            auto u32 = [&](size_t a) { return (uint32_t)w[a] | (uint32_t)w[a + 1] << 8 | (uint32_t)w[a + 2] << 16 | (uint32_t)w[a + 3] << 24; };
+            uint32_t frames = w.size() >= 44 ? u32(40) / 6u : 0u;
+            check(w.size() >= 44 && w[34] == 24 && frames == 62259u, "the take: CAP 01 - 170 BPM.wav, " +
+                  std::to_string(frames) + " frames (1 bar at 170 BPM: 62259)");
+            CHECKU(until([&] { return D(loop).find("170.0 BPM") == 0; }, 3.0), "the take is the loop: " + D(loop));
+            check(D(loop).find("1 BAR") != std::string::npos && D(cmode) == "GRID", "on the grid, whole: " + D(loop) +
+                  " " + D(cmode));
+            check(fx->getParameter(fx, cap) < 0.5f, "CAPTURE goes back up");
+            setChoice(cmode, 0, 4);
+        }
     }
     fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.0f);
     std::printf("%s\n", fails ? "Result: FAIL" : "Result: PASS");
